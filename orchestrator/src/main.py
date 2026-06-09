@@ -249,6 +249,7 @@ async def main() -> None:
 def _find_config() -> str | None:
     paths = [
         "config.toml",
+        "../config.toml",          # project root when running from orchestrator/
         "~/.config/smarteraidd/config.toml",
         "/etc/smarteraidd/config.toml",
     ]
