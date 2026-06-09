@@ -2,7 +2,7 @@ use smarteraidd::overlay::render::Renderer;
 
 #[test]
 fn test_render_empty_suggestions() {
-    let renderer = Renderer::new(800, 130);
+    let mut renderer = Renderer::new(800, 130);
     let result = renderer.render(&[]);
     assert_eq!(result.pixmap.width(), 800);
     // Height should be just padding when no suggestions
@@ -14,7 +14,7 @@ fn test_render_empty_suggestions() {
 
 #[test]
 fn test_render_single_suggestion() {
-    let renderer = Renderer::new(800, 130);
+    let mut renderer = Renderer::new(800, 130);
     let result = renderer.render(&[("id1".into(), "Try Ctrl+S to save the file".into())]);
     assert_eq!(result.pixmap.width(), 800);
     assert!(result.needed_height >= 30); // at least one line
@@ -24,7 +24,7 @@ fn test_render_single_suggestion() {
 
 #[test]
 fn test_render_multiple_suggestions() {
-    let renderer = Renderer::new(800, 130);
+    let mut renderer = Renderer::new(800, 130);
     let result = renderer.render(&[
         ("id1".into(), "Suggestion one".into()),
         ("id2".into(), "Suggestion two".into()),
@@ -45,7 +45,7 @@ fn test_renderer_dimensions() {
 
 #[test]
 fn test_adaptive_height_for_long_text() {
-    let renderer = Renderer::new(400, 130); // narrow — forces wrapping
+    let mut renderer = Renderer::new(400, 130); // narrow — forces wrapping
     let long_text = "This is a very long suggestion that should wrap to multiple lines because the surface is quite narrow";
     let result = renderer.render(&[("id".into(), long_text.into())]);
     // With wrapping, height should be larger than a single line

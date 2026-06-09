@@ -1,10 +1,13 @@
-use fontdue::{Font, FontSettings};
+use cosmic_text::{
+    Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage,
+};
 use tiny_skia::{Color, Pixmap};
 
 pub struct Renderer {
     pub width: u32,
     pub height: u32,
-    font: Option<Font>,
+    font_system: FontSystem,
+    swash_cache: SwashCache,
 }
 
 pub struct RenderResult {
@@ -17,89 +20,92 @@ const LINE_HEIGHT: f32 = 26.0;
 const PADDING: u32 = 16;
 const GAP: u32 = 10;
 const PILL_PAD: f32 = 16.0;
-/// Baseline distance from line top, as fraction of LINE_HEIGHT.
-/// CJK glyphs at 18px sit with most of the body below the baseline (ymin ≈ -2),
-/// so the baseline is positioned lower in the line to visually center text.
-const BASELINE_FRAC: f32 = 0.85;
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
-        let font = Self::load_font();
-        Renderer { width, height, font }
+        let font_system = FontSystem::new();
+        let swash_cache = SwashCache::new();
+        Renderer { width, height, font_system, swash_cache }
     }
 
-    fn load_font() -> Option<Font> {
-        let candidates: &[&str] = &[
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        ];
-        for raw in candidates {
-            let path = shellexpand::tilde(raw);
-            if let Ok(bytes) = std::fs::read(path.as_ref()) {
-                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
-                    log::info!("Loaded font: {}", raw);
-                    return Some(font);
-                }
+    /// Count the number of visual lines after shaping with the given width constraint.
+    fn line_count(&mut self, text: &str, max_width: f32) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut self.font_system);
+        buffer.set_size(Some(max_width), None);
+        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(true);
+        buffer.layout_runs().count()
+    }
+
+    /// Shape text and render glyphs onto pixmap at the given origin.
+    fn render_text(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        max_width: f32,
+        origin_x: f32,
+        origin_y: f32,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut self.font_system);
+        buffer.set_size(Some(max_width), None);
+        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(true);
+
+        // Collect glyph cache keys and positions first (buffer borrows font_system)
+        let mut jobs: Vec<(cosmic_text::CacheKey, i32, i32)> = Vec::new();
+        for run in buffer.layout_runs() {
+            let baseline_y = origin_y + run.line_y;
+            for glyph in run.glyphs {
+                let physical = glyph.physical((origin_x, baseline_y), 1.0);
+                jobs.push((physical.cache_key, physical.x, physical.y));
             }
         }
-        log::warn!("No system font found");
-        None
-    }
-
-    fn font(&self) -> &Font {
-        self.font.as_ref().expect("no font loaded")
-    }
-
-    fn wrap_text(&self, text: &str, max_width: f32) -> Vec<(String, f32)> {
-        let font = self.font();
-        let mut lines: Vec<(String, f32)> = Vec::new();
-        let mut current = String::new();
-        let mut current_w = 0.0f32;
-
-        for ch in text.chars() {
-            let (metrics, _) = font.rasterize(ch, FONT_SIZE);
-            let ch_w = metrics.advance_width;
-
-            if current_w + ch_w > max_width && !current.is_empty() {
-                lines.push((current.clone(), current_w));
-                current.clear();
-                current_w = 0.0;
+        // Drop buffer reference, then rasterize
+        drop(buffer);
+        for (cache_key, px, py) in jobs {
+            let image = self
+                .swash_cache
+                .get_image_uncached(&mut self.font_system, cache_key);
+            if let Some(image) = image {
+                blend_glyph(pixmap, &image, px, py);
             }
-            current.push(ch);
-            current_w += ch_w;
         }
-        if !current.is_empty() {
-            lines.push((current, current_w));
-        }
-        if lines.is_empty() {
-            lines.push((String::new(), 0.0));
-        }
-        lines
     }
 
-    pub fn render(&self, suggestions: &[(String, String)]) -> RenderResult {
+    pub fn render(&mut self, suggestions: &[(String, String)]) -> RenderResult {
         let pill_w = self.width as f32 - 2.0 * PADDING as f32;
         let max_text_w = pill_w - 2.0 * PILL_PAD;
 
-        // Pill height = 2*PILL_PAD + n_lines * LINE_HEIGHT
+        // First pass: calculate line counts and total height
+        let mut line_counts: Vec<usize> = Vec::with_capacity(suggestions.len().min(3));
         let mut total_h = PADDING;
         for (_id, text) in suggestions.iter().take(3) {
-            let n = self.wrap_text(text, max_text_w).len() as u32;
-            total_h += (2.0 * PILL_PAD) as u32 + n * LINE_HEIGHT as u32 + GAP;
+            let n = self.line_count(text, max_text_w);
+            line_counts.push(n);
+            let block_h = n as f32 * LINE_HEIGHT;
+            total_h += (2.0 * PILL_PAD + block_h) as u32 + GAP;
         }
 
         let h = total_h.max(1);
         let mut pixmap = Pixmap::new(self.width, h).unwrap();
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
 
+        // Second pass: render each pill
         let mut y = PADDING as f32;
-        for (_id, text) in suggestions.iter().take(3) {
-            let lines = self.wrap_text(text, max_text_w);
-            let n = lines.len();
-            let pill_h = 2.0 * PILL_PAD + n as f32 * LINE_HEIGHT;
+        for (i, (_id, text)) in suggestions.iter().take(3).enumerate() {
+            let n = line_counts[i];
+            let block_h = n as f32 * LINE_HEIGHT;
+            let pill_h = 2.0 * PILL_PAD + block_h;
 
             // 1px subtle border
             draw_rounded_rect(
@@ -115,13 +121,9 @@ impl Renderer {
             );
 
             let text_x = PADDING as f32 + PILL_PAD;
-            // Baseline sits at BASELINE_FRAC of LINE_HEIGHT from the line top
-            let mut line_y = y + PILL_PAD + BASELINE_FRAC * LINE_HEIGHT;
+            let origin_y = y + PILL_PAD;
 
-            for (line, _) in &lines {
-                draw_text(&mut pixmap, self.font(), line, text_x, line_y, FONT_SIZE);
-                line_y += LINE_HEIGHT;
-            }
+            self.render_text(&mut pixmap, text, max_text_w, text_x, origin_y);
 
             y += pill_h + GAP as f32;
         }
@@ -130,37 +132,40 @@ impl Renderer {
     }
 }
 
-fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y: f32, size: f32) {
-    let pw = pixmap.width() as usize;
-    let ph = pixmap.height() as usize;
+/// Blend a swash glyph image onto the pixmap.
+fn blend_glyph(pixmap: &mut Pixmap, image: &SwashImage, x: i32, y: i32) {
+    if !matches!(image.content, SwashContent::Mask) {
+        return;
+    }
+    let p = image.placement;
+    let px = x + p.left;
+    let py = y + p.top;
+    let pw = pixmap.width() as i32;
+    let ph = pixmap.height() as i32;
     let data = pixmap.data_mut();
     let max_byte = data.len();
 
-    for ch in text.chars() {
-        if cursor_x as usize >= pw { break; }
-        let (metrics, coverage) = font.rasterize(ch, size);
-        let glyph_x = (cursor_x + metrics.xmin as f32) as isize;
-        let glyph_y = (y + metrics.ymin as f32) as isize;
-
-        for py in 0..metrics.height {
-            for px in 0..metrics.width {
-                let cov = coverage[py * metrics.width + px];
-                if cov == 0 { continue; }
-                let dx = glyph_x + px as isize;
-                let dy = glyph_y + py as isize;
-                if dx < 0 || dy < 0 || dx >= pw as isize || dy >= ph as isize { continue; }
-                let base = ((dy as usize * pw) + dx as usize) * 4;
-                if base + 3 >= max_byte { continue; }
-
-                let fg_a = cov as u32;
-                let bg_a = data[base + 3] as u32;
-                data[base] = blend(235, data[base] as u32, fg_a, bg_a);
-                data[base + 1] = blend(240, data[base + 1] as u32, fg_a, bg_a);
-                data[base + 2] = blend(250, data[base + 2] as u32, fg_a, bg_a);
-                data[base + 3] = (fg_a + bg_a * (255 - fg_a) / 255).min(255) as u8;
+    for row in 0..p.height as i32 {
+        for col in 0..p.width as i32 {
+            let alpha = image.data[(row as usize * p.width as usize) + col as usize] as u32;
+            if alpha == 0 {
+                continue;
             }
+            let dx = px + col;
+            let dy = py + row;
+            if dx < 0 || dy < 0 || dx >= pw || dy >= ph {
+                continue;
+            }
+            let base = ((dy as usize * pw as usize) + dx as usize) * 4;
+            if base + 3 >= max_byte {
+                continue;
+            }
+            let bg_a = data[base + 3] as u32;
+            data[base] = blend(235, data[base] as u32, alpha, bg_a);
+            data[base + 1] = blend(240, data[base + 1] as u32, alpha, bg_a);
+            data[base + 2] = blend(250, data[base + 2] as u32, alpha, bg_a);
+            data[base + 3] = (alpha + bg_a * (255 - alpha) / 255).min(255) as u8;
         }
-        cursor_x += metrics.advance_width;
     }
 }
 
