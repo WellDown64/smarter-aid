@@ -75,11 +75,13 @@ impl Renderer {
                 18, 18, 32, 200,
             );
 
-            // Truncate long text to ~60 chars for display
-            let display_text = if text.len() > 60 {
-                format!("{}…", &text[..60])
+            // Truncate long text at char boundary (CJK chars are 3 bytes)
+            let max_chars = 50;
+            let display_text: String = text.chars().take(max_chars).collect();
+            let display_text = if text.chars().count() > max_chars {
+                format!("{}…", display_text)
             } else {
-                text.clone()
+                display_text
             };
 
             let text_x = padding as f32 + 14.0;
