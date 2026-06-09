@@ -7,6 +7,12 @@ import signal
 import sys
 from pathlib import Path
 
+# Allow running as both `python src/main.py` and `python -m src.main`
+if __name__ == "__main__" and not __package__:
+    _root = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(_root))
+    __package__ = "src"
+
 from src.config.loader import load_config, ConfigError
 from src.config.validator import validate_config
 from src.ipc.client import IpcClient
