@@ -8,8 +8,8 @@ logger = logging.getLogger(__name__)
 
 
 class Archiver:
-    def __init__(self, db: KnowledgeDB):
-        self.db = db
+    def __init__(self, store: KnowledgeDB):
+        self.store = store
 
     def archive_suggestion(
         self,
@@ -17,23 +17,16 @@ class Archiver:
         scene_tag: str,
         window_title: str = "",
         context_summary: str = "",
-        enriched_content: str = "",
-        tags: str = "",
         source_prompt: str = "",
     ) -> None:
-        sid = self.db.insert_suggestion(
+        sid = self.store.insert_suggestion(
             scene_tag=scene_tag,
             suggestion_text=suggestion_text,
             context_summary=context_summary,
             window_title=window_title,
-            priority=0,
         )
-        self.db.insert_knowledge_entry(
-            suggestion_id=sid,
-            enriched_content=enriched_content or suggestion_text,
-            tags=tags or scene_tag,
-            source_prompt=source_prompt,
-        )
+        if source_prompt:
+            self.store.insert_knowledge_entry(sid, source_prompt=source_prompt)
 
     def archive_batch(
         self,
@@ -53,11 +46,11 @@ class Archiver:
             )
 
 
-archiver: Archiver | None = None
+_store: KnowledgeDB | None = None
 
 
-def get_archiver(db: KnowledgeDB) -> Archiver:
-    global archiver
-    if archiver is None:
-        archiver = Archiver(db)
-    return archiver
+def get_archiver(store: KnowledgeDB) -> Archiver:
+    global _store
+    if _store is None:
+        _store = store
+    return Archiver(_store)

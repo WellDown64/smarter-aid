@@ -7,7 +7,6 @@ suggestion_ttl_sec = 15
 
 [privacy]
 retention_hours = 24
-encryption = true
 hotkey_pause = "Ctrl+Shift+P"
 
 [llm]

@@ -16,7 +16,6 @@ class GeneralConfig:
 @dataclass
 class PrivacyConfig:
     retention_hours: int = 24
-    encryption: bool = True
     hotkey_pause: str = "Ctrl+Shift+P"
 
 

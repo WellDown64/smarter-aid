@@ -5,8 +5,8 @@ requires-python = ">=3.11"
 dependencies = [
     "openai>=1.0",
     "pydantic>=2.0",
-    "sqlcipher3>=0.5",
 ]
+
 
 [project.optional-dependencies]
 dev = [

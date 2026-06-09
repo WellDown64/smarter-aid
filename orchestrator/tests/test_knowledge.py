@@ -1,13 +1,19 @@
+import tempfile
+from pathlib import Path
 from src.knowledge.db import KnowledgeDB
 from src.knowledge.archive import Archiver
-from src.knowledge.export import export_markdown
+from src.knowledge.export import read_markdown, export_json
+
+
+def _temp_db():
+    return KnowledgeDB(Path(tempfile.mkdtemp()) / "knowledge.md")
 
 
 def test_db_create_and_insert():
-    db = KnowledgeDB(":memory:", encrypt=False)
+    db = _temp_db()
     db.initialize()
 
-    sid = db.insert_suggestion(
+    db.insert_suggestion(
         scene_tag="编程",
         suggestion_text="Use Ctrl+D to duplicate line",
         context_summary="User was editing code in VS Code",
@@ -17,27 +23,32 @@ def test_db_create_and_insert():
 
     rows = db.list_suggestions(limit=10)
     assert len(rows) == 1
-    assert rows[0][2] == "编程"  # scene_tag
-    assert "Ctrl+D" in rows[0][3]  # suggestion_text
+    assert rows[0][2] == "编程"
+    assert "Ctrl+D" in rows[0][3]
 
 
 def test_db_cleanup_old_records():
-    db = KnowledgeDB(":memory:", encrypt=False)
+    db = _temp_db()
     db.initialize()
 
-    db.conn.execute(
-        "INSERT INTO suggestions (created_at, scene_tag, suggestion_text) VALUES (?, ?, ?)",
-        ("2020-01-01 00:00:00", "test", "old suggestion"),
-    )
-    db.conn.commit()
+    # Insert an old entry by writing directly to the markdown file
+    old_entry = """## [test] old suggestion
+- **Time:** 2020-01-01 00:00:00
+- **Window:** test
+- **Context:**
+- **Priority:** 0
+"""
+    content = db.file_path.read_text()
+    db.file_path.write_text(content + "\n---\n" + old_entry)
 
-    db.cleanup(retention_hours=24)
+    removed = db.cleanup(retention_hours=24)
+    assert removed == 1
     rows = db.list_suggestions()
-    assert len(rows) == 0  # old record cleaned up
+    assert len(rows) == 0
 
 
-def test_archiver_creates_suggestion_and_entry():
-    db = KnowledgeDB(":memory:", encrypt=False)
+def test_archiver_creates_suggestion():
+    db = _temp_db()
     db.initialize()
     archiver = Archiver(db)
 
@@ -53,7 +64,7 @@ def test_archiver_creates_suggestion_and_entry():
 
 
 def test_archiver_batch():
-    db = KnowledgeDB(":memory:", encrypt=False)
+    db = _temp_db()
     db.initialize()
     archiver = Archiver(db)
 
@@ -67,12 +78,28 @@ def test_archiver_batch():
     assert len(rows) == 3
 
 
-def test_export_markdown():
-    rows = [
-        (1, "2024-06-09 10:00:00", "编程", "Use Ctrl+D", "VS Code context", "VS Code", None, 1),
-        (2, "2024-06-09 10:05:00", "通用", "Enable dark mode", "Browser context", "Chrome", None, 2),
-    ]
-    md = export_markdown(rows)
+def test_read_markdown():
+    db = _temp_db()
+    db.initialize()
+    db.insert_suggestion(scene_tag="编程", suggestion_text="Use Ctrl+D")
+    md = read_markdown(str(db.file_path))
     assert "# SmarterAID Knowledge Base" in md
     assert "Use Ctrl+D" in md
-    assert "Enable dark mode" in md
+
+
+def test_export_json():
+    rows = [
+        (1, "2024-06-09 10:00:00", "编程", "Use Ctrl+D", "VS Code context", "VS Code", None, 1),
+    ]
+    js = export_json(rows)
+    assert "Use Ctrl+D" in js
+
+
+def test_markdown_file_is_human_readable():
+    db = _temp_db()
+    db.initialize()
+    db.insert_suggestion(scene_tag="编程", suggestion_text="Use Ctrl+S")
+    content = db.file_path.read_text()
+    # The file should be directly readable
+    assert "Use Ctrl+S" in content
+    assert "## [编程]" in content

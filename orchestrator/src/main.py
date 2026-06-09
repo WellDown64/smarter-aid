@@ -65,14 +65,12 @@ async def main() -> None:
         install_systemd_unit(config_path)
         return
 
-    # Initialize knowledge base
-    db_path: str = ":memory:"
-    if config.privacy.encryption:
-        kb_dir = Path.home() / ".local/share/smarteraidd"
-        kb_dir.mkdir(parents=True, exist_ok=True)
-        db_path = str(kb_dir / "knowledge.db")
+    # Initialize knowledge base (Markdown file)
+    kb_dir = Path.home() / ".local/share/smarteraidd"
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    db_path = str(kb_dir / "knowledge.md")
 
-    db = KnowledgeDB(db_path=db_path, encrypt=config.privacy.encryption)
+    db = KnowledgeDB(file_path=db_path)
     db.initialize()
 
     archiver = get_archiver(db)
@@ -271,7 +269,6 @@ language = "zh"
 
 [privacy]
 retention_hours = 24
-encryption = true
 hotkey_pause = "Ctrl+Shift+P"
 
 [llm]

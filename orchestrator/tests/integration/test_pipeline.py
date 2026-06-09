@@ -4,13 +4,16 @@ import pytest
 from unittest.mock import patch, AsyncMock
 
 from src.config.loader import AppConfig, GeneralConfig, PrivacyConfig, LLMConfig, SceneConfig
+import tempfile
+from pathlib import Path
+
 from src.llm.client import QwenClient, LLMResponse
 from src.engine.dedup import deduplicate_suggestions
 from src.engine.priority import rank_suggestions
 from src.engine.scheduler import DisplayScheduler
 from src.knowledge.db import KnowledgeDB
 from src.knowledge.archive import Archiver
-from src.knowledge.export import export_markdown, export_json
+from src.knowledge.export import read_markdown, export_json
 
 
 def make_test_config():
@@ -56,7 +59,7 @@ async def test_full_pipeline_with_mock_llm():
     assert len(selected) <= 3
 
     # 6. Knowledge base
-    db = KnowledgeDB(":memory:")
+    db = KnowledgeDB(Path(tempfile.mkdtemp()) / "test.md")
     db.initialize()
     arch = Archiver(db)
     for s in ranked:
@@ -66,7 +69,7 @@ async def test_full_pipeline_with_mock_llm():
     assert len(rows) == len(ranked)
 
     # 7. Export
-    md = export_markdown(rows)
+    md = read_markdown(str(db.file_path))
     assert "SmarterAID" in md
     js = export_json(rows)
     assert js.startswith("[")

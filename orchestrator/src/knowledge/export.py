@@ -1,30 +1,18 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 
-def export_markdown(rows: list[tuple]) -> str:
-    import datetime as dt
 
-    lines = [
-        "# SmarterAID Knowledge Base",
-        f"Exported at: {dt.datetime.now().isoformat()}",
-        "",
-    ]
-
-    for row in rows:
-        id_, created_at, scene_tag, text, context, window, _, priority = row
-        lines.append(f"## [{scene_tag}] {text}")
-        lines.append(f"- **Time:** {created_at}")
-        lines.append(f"- **Window:** {window}")
-        lines.append(f"- **Context:** {context}")
-        lines.append(f"- **Priority:** {priority}")
-        lines.append("")
-
-    return "\n".join(lines)
+def read_markdown(file_path: str) -> str:
+    """Return the raw knowledge base Markdown content."""
+    path = Path(file_path)
+    if not path.exists():
+        return "# SmarterAID Knowledge Base\n\n(No entries yet)\n"
+    return path.read_text()
 
 
 def export_json(rows: list[tuple]) -> str:
-    import json
-
     items = []
     for row in rows:
         id_, created_at, scene_tag, text, context, window, _, priority = row
