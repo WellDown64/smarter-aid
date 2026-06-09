@@ -286,6 +286,9 @@ fn wayland_thread(
     wl.surface = Some(surface);
     wl.layer_surface = Some(layer_surface);
 
+    // Roundtrip: flush the initial commit and wait for configure event
+    event_queue.roundtrip(&mut wl)?;
+
     log::info!("Wayland HUD surface created");
 
     // Event loop
