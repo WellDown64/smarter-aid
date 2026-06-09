@@ -34,7 +34,9 @@ class IpcClient:
         """Receive one line (JSON) from the daemon."""
         if not self.reader:
             raise RuntimeError("Not connected")
-        line = await self.reader.readline()
+        # Screenshots are base64-encoded, can be several MB.
+        # Default readline limit is 8KB — set to 50MB to handle 4K screens.
+        line = await self.reader.readline(limit=50 * 1024 * 1024)
         if not line:
             raise ConnectionError("IPC connection closed")
         return line.decode().strip()
