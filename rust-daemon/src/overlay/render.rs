@@ -1,5 +1,5 @@
 use cosmic_text::{
-    Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage,
+    Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage,
 };
 use tiny_skia::{Color, Pixmap};
 
@@ -32,27 +32,38 @@ impl Renderer {
         &mut self,
         text: &str,
         max_width: f32,
-    ) -> (f32, Vec<(cosmic_text::CacheKey, i32, i32)>) {
+    ) -> (f32, Vec<(CacheKey, i32, i32)>) {
         if text.is_empty() {
             return (0.0, Vec::new());
         }
         let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        let mut buffer = buffer.borrow_with(&mut self.font_system);
-        buffer.set_size(Some(max_width), None);
-        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
-        buffer.shape_until_scroll(true);
+        let mut buf = buffer.borrow_with(&mut self.font_system);
+        buf.set_size(Some(max_width), None);
+        buf.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buf.shape_until_scroll(true);
 
         let mut total_h = 0.0f32;
-        let mut jobs: Vec<(cosmic_text::CacheKey, i32, i32)> = Vec::new();
-        for run in buffer.layout_runs() {
+        let mut jobs: Vec<(CacheKey, i32, i32)> = Vec::new();
+
+        for run in buf.layout_runs() {
             let bottom = run.line_y + run.line_height;
             if bottom > total_h {
                 total_h = bottom;
             }
             for glyph in run.glyphs {
-                let physical = glyph.physical((0.0, run.line_y), 1.0);
-                jobs.push((physical.cache_key, physical.x, physical.y));
+                // X: glyph.x is the hitbox X within the line
+                // Y: run.line_y (baseline) + glyph.y_offset * font_size (glyph ascent from baseline)
+                let gy = run.line_y + glyph.y_offset * FONT_SIZE;
+                let (cache_key, px, py) = CacheKey::new(
+                    glyph.font_id,
+                    glyph.glyph_id,
+                    FONT_SIZE,
+                    (glyph.x, gy),
+                    glyph.font_weight,
+                    glyph.cache_key_flags,
+                );
+                jobs.push((cache_key, px, py));
             }
         }
         (total_h, jobs)
@@ -62,8 +73,7 @@ impl Renderer {
         let pill_w = self.width as f32 - 2.0 * PADDING as f32;
         let max_text_w = pill_w - 2.0 * PILL_PAD;
 
-        // Gather shaped glyphs and text heights for each suggestion
-        let mut shaped: Vec<(f32, Vec<(cosmic_text::CacheKey, i32, i32)>)> = Vec::new();
+        let mut shaped: Vec<(f32, Vec<(CacheKey, i32, i32)>)> = Vec::new();
         let mut total_h = PADDING as f32;
         for (_id, text) in suggestions.iter().take(3) {
             let (text_h, jobs) = self.shape_and_collect(text, max_text_w);
@@ -91,7 +101,6 @@ impl Renderer {
                 15, 15, 28, 217,
             );
 
-            // Rasterize glyphs at pill position
             let ox = (PADDING as f32 + PILL_PAD) as i32;
             let oy = (y + PILL_PAD) as i32;
             for (cache_key, gx, gy) in jobs {
