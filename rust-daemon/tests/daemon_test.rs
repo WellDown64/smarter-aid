@@ -25,7 +25,7 @@ fn test_full_module_graph() {
     assert!(collector.is_ok());
 
     // overlay
-    let hud = smarteraidd::overlay::layer_shell::Hud::new();
+    let hud = smarteraidd::overlay::layer_shell::Hud::new_headless();
     let state = hud.state_handle();
     let state = state.lock().unwrap();
     assert!(state.suggestions.is_empty());

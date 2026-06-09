@@ -1,7 +1,3 @@
-// Binary crate: reuses library modules. Items only used by tests or
-// future Wayland integration will warn as dead_code — that's expected.
-#![allow(dead_code)]
-
 mod config;
 mod capture;
 mod overlay;
@@ -9,6 +5,7 @@ mod ipc;
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use capture::screenshot;
@@ -45,8 +42,8 @@ async fn main() -> anyhow::Result<()> {
     // Initialize capture
     let input_collector = Arc::new(InputCollector::new()?);
 
-    // Initialize HUD
-    let hud = Arc::new(Hud::new());
+    // Initialize HUD with Wayland rendering
+    let hud = Arc::new(Hud::new(&config));
 
     // Background IPC accept loop
     tokio::spawn(async move {
@@ -74,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
                     hud_fwd.update_suggestions(texts);
                 }
                 IncomingMessage::Pause(p) => {
-                    paused_fwd.store(p.paused, std::sync::atomic::Ordering::SeqCst);
+                    paused_fwd.store(p.paused, Ordering::SeqCst);
                     if p.paused {
                         hud_fwd.show_pause_indicator();
                     } else {
@@ -85,9 +82,17 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Graceful shutdown on Ctrl-C
+    let hud_shutdown = hud.clone();
+    tokio::spawn(async move {
+        tokio::signal::ctrl_c().await.ok();
+        log::info!("Ctrl-C received, shutting down...");
+        hud_shutdown.shutdown();
+    });
+
     // Main capture loop
     loop {
-        if !paused.load(std::sync::atomic::Ordering::Relaxed) {
+        if !paused.load(Ordering::Relaxed) {
             let screenshot_b64 = match screenshot::capture().await {
                 Ok(data) => data,
                 Err(e) => {

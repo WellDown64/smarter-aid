@@ -1,40 +1,87 @@
-// NOTE: The HUD currently stores suggestion state in-memory but does NOT yet
-// render to a visible Wayland surface. To complete the HUD display pipeline:
-//
-// 1. Connect to the Wayland display via wayland-client
-// 2. Bind wl_compositor, wl_shm, and zwlr_layer_shell_v1
-// 3. Create a wl_surface and zwlr_layer_surface_v1 (overlay layer, anchor bottom-right)
-// 4. In a frame-callback render loop, call Renderer::render_suggestions() to produce
-//    a PNG frame, copy it to a wl_shm_pool buffer, and attach+commit to the surface
-// 5. Handle surface configure events for size negotiation
-// 6. Auto-fade timers: spawn a task that clears suggestions after suggestion_ttl_sec
-// 7. Escape key dismiss: watch input events for ESC and clear the HUD
-//
-// Until this is implemented, suggestions are stored in memory and accessible
-// via state_handle() for testing, but nothing appears on the user's screen.
-
+use std::os::fd::AsFd;
+use std::os::unix::io::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Instant;
+
+use memmap2::MmapMut;
+use tempfile::tempfile;
+use wayland_client::{
+    delegate_noop,
+    protocol::{
+        wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    },
+    Connection, Dispatch, EventQueue, QueueHandle,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1, zwlr_layer_surface_v1,
+};
+
+use crate::config::DaemonConfig;
+use crate::overlay::render::Renderer;
+
+// ── HudState (shared between tokio main loop and Wayland thread) ───────────
 
 pub struct HudState {
-    pub suggestions: Vec<(String, String)>, // (id, text)
+    pub suggestions: Vec<(String, String)>,
+    pub version: u64,
+    pub last_update: Instant,
 }
 
 impl HudState {
     pub fn new() -> Self {
         HudState {
             suggestions: Vec::new(),
+            version: 0,
+            last_update: Instant::now(),
         }
     }
 }
 
+// ── Hud (public API) ───────────────────────────────────────────────────────
+
 pub struct Hud {
     state: Arc<Mutex<HudState>>,
+    running: Arc<AtomicBool>,
+    renderer: Arc<Mutex<Renderer>>,
 }
 
 impl Hud {
-    pub fn new() -> Self {
+    /// Create a Hud and spawn the Wayland rendering thread.
+    /// Falls back to headless mode if no compositor is available.
+    pub fn new(config: &DaemonConfig) -> Self {
+        let state = Arc::new(Mutex::new(HudState::new()));
+        let running = Arc::new(AtomicBool::new(true));
+        let renderer = Arc::new(Mutex::new(Renderer::new(400, 300)));
+
+        let state_c = state.clone();
+        let running_c = running.clone();
+        let renderer_c = renderer.clone();
+        let config_c = config.clone();
+
+        thread::Builder::new()
+            .name("wayland-hud".into())
+            .spawn(move || {
+                if let Err(e) = wayland_thread(state_c, running_c, renderer_c, &config_c) {
+                    log::warn!("Wayland HUD thread exited: {e}");
+                }
+            })
+            .expect("spawn Wayland thread");
+
+        Hud {
+            state,
+            running,
+            renderer,
+        }
+    }
+
+    /// Headless constructor for unit tests — no Wayland thread.
+    pub fn new_headless() -> Self {
         Hud {
             state: Arc::new(Mutex::new(HudState::new())),
+            running: Arc::new(AtomicBool::new(false)),
+            renderer: Arc::new(Mutex::new(Renderer::new(400, 300))),
         }
     }
 
@@ -43,17 +90,348 @@ impl Hud {
     }
 
     pub fn update_suggestions(&self, texts: Vec<(String, String)>) {
-        let mut state = self.state.lock().unwrap();
-        state.suggestions = texts;
+        let mut s = self.state.lock().unwrap();
+        s.suggestions = texts;
+        s.version += 1;
+        s.last_update = Instant::now();
     }
 
     pub fn show_pause_indicator(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.suggestions = vec![("pause".into(), "Paused".into())];
+        let mut s = self.state.lock().unwrap();
+        s.suggestions = vec![("pause".into(), "Paused".into())];
+        s.version += 1;
+        s.last_update = Instant::now();
     }
 
     pub fn clear(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.suggestions.clear();
+        let mut s = self.state.lock().unwrap();
+        s.suggestions.clear();
+        s.version += 1;
+    }
+
+    pub fn shutdown(&self) {
+        self.running.store(false, Ordering::Relaxed);
+    }
+}
+
+// ── WlState — Wayland dispatch state ───────────────────────────────────────
+
+struct WlState {
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    surface: Option<wl_surface::WlSurface>,
+    layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    pool: Option<wl_shm_pool::WlShmPool>,
+    buffer: Option<wl_buffer::WlBuffer>,
+    mmap: Option<MmapMut>,
+    configured: bool,
+    surface_width: u32,
+    surface_height: u32,
+    last_render_version: u64,
+}
+
+impl WlState {
+    fn empty() -> Self {
+        WlState {
+            compositor: None,
+            shm: None,
+            layer_shell: None,
+            surface: None,
+            layer_surface: None,
+            pool: None,
+            buffer: None,
+            mmap: None,
+            configured: false,
+            surface_width: 400,
+            surface_height: 300,
+            last_render_version: 0,
+        }
+    }
+}
+
+// ── Wayland Dispatch implementations ───────────────────────────────────────
+
+impl Dispatch<wl_registry::WlRegistry, ()> for WlState {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _data: &(),
+        _conn: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, version, ..
+        } = event
+        {
+            match interface.as_str() {
+                "wl_compositor" => {
+                    let c = registry.bind::<wl_compositor::WlCompositor, _, _>(
+                        name,
+                        version.min(5),
+                        qh,
+                        (),
+                    );
+                    state.compositor = Some(c);
+                }
+                "wl_shm" => {
+                    let s = registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ());
+                    state.shm = Some(s);
+                }
+                "zwlr_layer_shell_v1" => {
+                    let s = registry.bind::<zwlr_layer_shell_v1::ZwlrLayerShellV1, _, _>(
+                        name,
+                        version.min(4),
+                        qh,
+                        (),
+                    );
+                    state.layer_shell = Some(s);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+delegate_noop!(WlState: ignore wl_compositor::WlCompositor);
+delegate_noop!(WlState: ignore wl_surface::WlSurface);
+delegate_noop!(WlState: ignore wl_shm::WlShm);
+delegate_noop!(WlState: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(WlState: ignore wl_buffer::WlBuffer);
+delegate_noop!(WlState: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for WlState {
+    fn event(
+        state: &mut Self,
+        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer_surface.ack_configure(serial);
+                if width > 0 && height > 0 {
+                    state.surface_width = width as u32;
+                    state.surface_height = height as u32;
+                }
+                state.configured = true;
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                state.configured = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+// ── Wayland thread main function ───────────────────────────────────────────
+
+fn wayland_thread(
+    hud_state: Arc<Mutex<HudState>>,
+    running: Arc<AtomicBool>,
+    renderer: Arc<Mutex<Renderer>>,
+    config: &DaemonConfig,
+) -> anyhow::Result<()> {
+    let conn = Connection::connect_to_env()?;
+    let mut event_queue: EventQueue<WlState> = conn.new_event_queue();
+    let qh = event_queue.handle();
+    conn.display().get_registry(&qh, ());
+
+    let mut wl = WlState::empty();
+    event_queue.roundtrip(&mut wl)?;
+
+    let compositor = wl
+        .compositor
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("wl_compositor not available"))?;
+    let shm = wl
+        .shm
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("wl_shm not available"))?;
+    let layer_shell = wl
+        .layer_shell
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("zwlr_layer_shell_v1 not available"))?;
+
+    // Create surface + layer surface
+    let surface = compositor.create_surface(&qh, ());
+    let layer_surface = layer_shell.get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "smarteraidd-hud".to_string(),
+        &qh,
+        (),
+    );
+
+    layer_surface.set_size(400, 200);
+    layer_surface.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Bottom | zwlr_layer_surface_v1::Anchor::Right,
+    );
+    layer_surface.set_margin(0, 16, 16, 0);
+    layer_surface.set_exclusive_zone(-1);
+    layer_surface
+        .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+
+    // Initial commit (no buffer) to trigger configure
+    surface.commit();
+
+    wl.surface = Some(surface);
+    wl.layer_surface = Some(layer_surface);
+
+    log::info!("Wayland HUD surface created");
+
+    // Event loop
+    while running.load(Ordering::Relaxed) {
+        let _ = event_queue.flush();
+
+        if wl.configured {
+            let version = {
+                let s = hud_state.lock().unwrap();
+                s.version
+            };
+
+            if version != wl.last_render_version {
+                let suggestions = {
+                    let s = hud_state.lock().unwrap();
+                    s.suggestions.clone()
+                };
+
+                if suggestions.is_empty() {
+                    if let Some(ref surf) = wl.surface {
+                        surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
+                        surf.commit();
+                    }
+                } else {
+                    render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
+                }
+
+                wl.last_render_version = version;
+            }
+
+            // Auto-fade: clear after TTL
+            let elapsed = {
+                let s = hud_state.lock().unwrap();
+                if s.suggestions.is_empty() {
+                    std::time::Duration::ZERO
+                } else {
+                    s.last_update.elapsed()
+                }
+            };
+            if elapsed.as_secs() >= config.suggestion_ttl_sec && wl.last_render_version > 0 {
+                if let Some(ref surf) = wl.surface {
+                    surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
+                    surf.commit();
+                }
+                {
+                    let mut s = hud_state.lock().unwrap();
+                    s.suggestions.clear();
+                }
+                wl.last_render_version = 0;
+            }
+        }
+
+        // Non-blocking dispatch of already-queued events
+        let dispatched = event_queue.dispatch_pending(&mut wl).unwrap_or(0);
+
+        if dispatched == 0 {
+            if let Some(guard) = event_queue.prepare_read() {
+                let fd = guard.connection_fd();
+                let raw_fd = fd.as_raw_fd();
+                let mut pfd = libc::pollfd {
+                    fd: raw_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                unsafe { libc::poll(&mut pfd, 1, 50) };
+                let _ = guard.read();
+            }
+            let _ = event_queue.dispatch_pending(&mut wl);
+        }
+    }
+
+    log::info!("Wayland HUD thread exiting");
+    Ok(())
+}
+
+// ── SHM buffer helpers ─────────────────────────────────────────────────────
+
+fn ensure_shm_buffer(
+    wl: &mut WlState,
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<WlState>,
+    w: u32,
+    h: u32,
+) {
+    let stride = (w * 4) as i32;
+    let size = (stride * h as i32) as usize;
+
+    // Tear down old buffer
+    if let Some(buf) = wl.buffer.take() {
+        buf.destroy();
+    }
+    if let Some(pool) = wl.pool.take() {
+        pool.destroy();
+    }
+    wl.mmap.take();
+
+    let file = tempfile().expect("SHM tempfile");
+    file.set_len(size as u64).expect("SHM set_len");
+
+    let mmap = unsafe { MmapMut::map_mut(&file).expect("SHM mmap") };
+
+    let raw_fd = file.as_fd();
+    let pool = shm.create_pool(raw_fd, size as i32, qh, ());
+    let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
+
+    wl.pool = Some(pool);
+    wl.buffer = Some(buffer);
+    wl.mmap = Some(mmap);
+}
+
+fn render_and_present(
+    wl: &mut WlState,
+    renderer: &Arc<Mutex<Renderer>>,
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<WlState>,
+    suggestions: &[(String, String)],
+) {
+    let w = wl.surface_width.max(1);
+    let h = wl.surface_height.max(1);
+
+    // Render
+    let pixmap = {
+        let mut r = renderer.lock().unwrap();
+        if r.width != w || r.height != h {
+            *r = Renderer::new(w, h);
+        }
+        r.render_suggestions(suggestions)
+    };
+
+    ensure_shm_buffer(wl, shm, qh, w, h);
+
+    // Copy pixmap (RGBA) → mmap (BGRA = ARGB8888 on little-endian)
+    let src = pixmap.data();
+    let dst = wl.mmap.as_mut().expect("mmap missing");
+    let len = src.len().min(dst.len());
+
+    for i in (0..len).step_by(4) {
+        dst[i] = src[i + 2];     // B ← R
+        dst[i + 1] = src[i + 1]; // G ← G
+        dst[i + 2] = src[i];     // R ← B
+        dst[i + 3] = src[i + 3]; // A ← A
+    }
+
+    if let (Some(ref surf), Some(ref buf)) = (wl.surface.as_ref(), wl.buffer.as_ref()) {
+        surf.attach(Some(buf), 0, 0);
+        surf.damage_buffer(0, 0, w as i32, h as i32);
+        surf.commit();
     }
 }

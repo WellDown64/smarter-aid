@@ -1,51 +1,122 @@
+use fontdue::{Font, FontSettings};
 use tiny_skia::{Color, Paint, Pixmap, Rect, Transform};
 
 pub struct Renderer {
     pub width: u32,
     pub height: u32,
+    font: Option<Font>,
 }
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
-        Renderer { width, height }
+        Renderer {
+            width,
+            height,
+            font: Self::load_font(),
+        }
     }
 
-    pub fn render_suggestions(&self, suggestions: &[(String, String)]) -> Vec<u8> {
+    fn load_font() -> Option<Font> {
+        let candidates: &[&str] = &[
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ];
+        for raw in candidates {
+            let path = shellexpand::tilde(raw);
+            if let Ok(bytes) = std::fs::read(path.as_ref()) {
+                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                    log::info!("Loaded font: {}", raw);
+                    return Some(font);
+                }
+            }
+        }
+        log::warn!("No system font found; HUD text will use placeholder rectangles");
+        None
+    }
+
+    pub fn render_suggestions(&self, suggestions: &[(String, String)]) -> Pixmap {
         let mut pixmap = Pixmap::new(self.width, self.height).unwrap();
-        // Transparent background
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
 
-        let line_height: f32 = 24.0;
-        let padding: f32 = 12.0;
-
         for (i, (_id, text)) in suggestions.iter().take(3).enumerate() {
-            let y_offset = padding + (i as f32) * (line_height + 6.0);
+            let y_base = 8.0 + (i as f32) * 32.0;
 
-            // Semi-transparent dark background
+            // Semi-transparent dark pill background
             let bg_x = 4.0;
-            let bg_y = y_offset - 2.0;
+            let bg_y = y_base;
             let bg_w = self.width as f32 - 8.0;
-            let bg_h = line_height + 4.0;
+            let bg_h = 28.0;
 
             let mut bg_paint = Paint::default();
             bg_paint.set_color_rgba8(30, 30, 46, 220);
             let bg_rect = Rect::from_xywh(bg_x, bg_y, bg_w, bg_h).unwrap();
             pixmap.fill_rect(bg_rect, &bg_paint, Transform::identity(), None);
 
-            // Simple text rendering using pixel drawing
-            let text_x = padding + 8.0;
-            let text_y = y_offset + line_height - 4.0;
+            let text_x = 16.0;
+            let text_y = y_base + 19.0;
 
-            let mut text_paint = Paint::default();
-            text_paint.set_color_rgba8(226, 232, 240, 255);
-            // Draw a simple text indicator (full font rendering requires a font file)
-            // For now, render a colored rectangle as text placeholder
-            let text_w = (text.len() as f32 * 8.0).min(bg_w - 20.0);
-            let text_rect =
-                Rect::from_xywh(text_x, text_y - 10.0, text_w, 12.0).unwrap();
-            pixmap.fill_rect(text_rect, &text_paint, Transform::identity(), None);
+            if let Some(font) = &self.font {
+                self.draw_text(&mut pixmap, font, text, text_x, text_y, 14.0);
+            } else {
+                let tw = (text.len() as f32 * 7.0).min(bg_w - 24.0);
+                let mut tp = Paint::default();
+                tp.set_color_rgba8(226, 232, 240, 255);
+                let tr = Rect::from_xywh(text_x, text_y - 10.0, tw, 12.0).unwrap();
+                pixmap.fill_rect(tr, &tp, Transform::identity(), None);
+            }
         }
 
-        pixmap.encode_png().unwrap()
+        pixmap
+    }
+
+    fn draw_text(
+        &self,
+        pixmap: &mut Pixmap,
+        font: &Font,
+        text: &str,
+        mut cursor_x: f32,
+        y: f32,
+        size: f32,
+    ) {
+        let pw = pixmap.width() as usize;
+        let ph = pixmap.height() as usize;
+        let data = pixmap.data_mut();
+
+        for ch in text.chars() {
+            let (metrics, coverage) = font.rasterize(ch, size);
+            let glyph_x = cursor_x as isize;
+            let glyph_y = (y - metrics.height as f32 + metrics.ymin as f32) as isize;
+
+            for py in 0..metrics.height {
+                for px in 0..metrics.width {
+                    let cov = coverage[py * metrics.width + px];
+                    if cov == 0 {
+                        continue;
+                    }
+                    let dx = glyph_x + px as isize;
+                    let dy = glyph_y + py as isize;
+                    if dx < 0 || dy < 0 || dx >= pw as isize || dy >= ph as isize {
+                        continue;
+                    }
+                    let base = ((dy as usize * pw) + dx as usize) * 4;
+                    let fg_a = cov as u32;
+                    let bg_a = data[base + 3] as u32;
+
+                    let blend = |fg: u32, bg: u32| -> u8 {
+                        ((fg * fg_a + bg * bg_a * (255 - fg_a) / 255) / 255) as u8
+                    };
+
+                    data[base] = blend(226, data[base] as u32);
+                    data[base + 1] = blend(232, data[base + 1] as u32);
+                    data[base + 2] = blend(240, data[base + 2] as u32);
+                    data[base + 3] = (fg_a + bg_a * (255 - fg_a) / 255).min(255) as u8;
+                }
+            }
+
+            cursor_x += metrics.advance_width;
+        }
     }
 }
