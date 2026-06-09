@@ -17,12 +17,17 @@ impl Renderer {
     }
 
     fn load_font() -> Option<Font> {
+        // CJK fonts first — primary language is Chinese
         let candidates: &[&str] = &[
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/TTF/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/wenquanyi/wqy-microhei/WenQuanYiMicroHei.ttf",
+            "/usr/share/fonts/adobe-source-han-sans/SourceHanSansSC-Regular.otf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         ];
         for raw in candidates {
             let path = shellexpand::tilde(raw);
@@ -78,7 +83,7 @@ impl Renderer {
         font: &Font,
         text: &str,
         mut cursor_x: f32,
-        y: f32,
+        y: f32,        // baseline
         size: f32,
     ) {
         let pw = pixmap.width() as usize;
@@ -87,8 +92,9 @@ impl Renderer {
 
         for ch in text.chars() {
             let (metrics, coverage) = font.rasterize(ch, size);
-            let glyph_x = cursor_x as isize;
-            let glyph_y = (y - metrics.height as f32 + metrics.ymin as f32) as isize;
+            // xmin/ymin are relative to pen position; add to baseline
+            let glyph_x = (cursor_x + metrics.xmin as f32) as isize;
+            let glyph_y = (y + metrics.ymin as f32) as isize;
 
             for py in 0..metrics.height {
                 for px in 0..metrics.width {

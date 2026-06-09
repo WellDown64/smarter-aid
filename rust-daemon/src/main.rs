@@ -83,15 +83,18 @@ async fn main() -> anyhow::Result<()> {
     });
 
     // Graceful shutdown on Ctrl-C
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shutdown_flag = shutdown.clone();
     let hud_shutdown = hud.clone();
     tokio::spawn(async move {
         tokio::signal::ctrl_c().await.ok();
         log::info!("Ctrl-C received, shutting down...");
+        shutdown_flag.store(true, Ordering::Relaxed);
         hud_shutdown.shutdown();
     });
 
     // Main capture loop
-    loop {
+    while !shutdown.load(Ordering::Relaxed) {
         if !paused.load(Ordering::Relaxed) {
             let screenshot_b64 = match screenshot::capture().await {
                 Ok(data) => data,
@@ -125,4 +128,5 @@ async fn main() -> anyhow::Result<()> {
 
         tokio::time::sleep(Duration::from_secs(interval_secs)).await;
     }
+    Ok(())
 }
