@@ -1,3 +1,7 @@
+// Binary crate: reuses library modules. Items only used by tests or
+// future Wayland integration will warn as dead_code — that's expected.
+#![allow(dead_code)]
+
 mod config;
 mod capture;
 mod overlay;
@@ -77,7 +81,6 @@ async fn main() -> anyhow::Result<()> {
                         hud_fwd.clear();
                     }
                 }
-                _ => {}
             }
         }
     });

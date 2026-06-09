@@ -17,14 +17,12 @@ use std::sync::{Arc, Mutex};
 
 pub struct HudState {
     pub suggestions: Vec<(String, String)>, // (id, text)
-    pub running: bool,
 }
 
 impl HudState {
     pub fn new() -> Self {
         HudState {
             suggestions: Vec::new(),
-            running: true,
         }
     }
 }

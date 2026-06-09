@@ -64,9 +64,7 @@ fn test_parse_incoming_dispatch() {
     let msg = parse_incoming(pause_json).unwrap();
     assert!(matches!(msg, IncomingMessage::Pause(_)));
 
-    let hb_json = r#"{"type":"heartbeat"}"#;
-    let msg = parse_incoming(hb_json).unwrap();
-    assert!(matches!(msg, IncomingMessage::Heartbeat(_)));
+    // heartbeats from Python are ignored (not an IncomingMessage variant)
 }
 
 #[test]

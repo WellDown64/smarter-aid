@@ -102,7 +102,6 @@ impl HeartbeatMessage {
 pub enum IncomingMessage {
     Display(DisplayMessage),
     Pause(PauseMessage),
-    Heartbeat(HeartbeatMessage),
 }
 
 pub fn parse_incoming(json: &str) -> serde_json::Result<IncomingMessage> {
@@ -112,7 +111,6 @@ pub fn parse_incoming(json: &str) -> serde_json::Result<IncomingMessage> {
     match msg_type {
         "display" => Ok(IncomingMessage::Display(serde_json::from_str(json)?)),
         "pause" => Ok(IncomingMessage::Pause(serde_json::from_str(json)?)),
-        "heartbeat" => Ok(IncomingMessage::Heartbeat(serde_json::from_str(json)?)),
         _ => Err(serde::de::Error::custom(format!(
             "unknown message type: {}",
             msg_type

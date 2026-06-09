@@ -6,7 +6,6 @@ fn test_hud_creation() {
     let state = hud.state_handle();
     let state = state.lock().unwrap();
     assert!(state.suggestions.is_empty());
-    assert!(state.running);
 }
 
 #[test]
