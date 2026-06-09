@@ -125,7 +125,6 @@ struct WlState {
     pool: Option<wl_shm_pool::WlShmPool>,
     buffer: Option<wl_buffer::WlBuffer>,
     mmap: Option<MmapMut>,
-    configured: bool,
     surface_width: u32,
     surface_height: u32,
     last_render_version: u64,
@@ -142,7 +141,6 @@ impl WlState {
             pool: None,
             buffer: None,
             mmap: None,
-            configured: false,
             surface_width: 800,
             surface_height: 130,
             last_render_version: 0,
@@ -221,10 +219,8 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for WlState {
                     state.surface_width = width as u32;
                     state.surface_height = height as u32;
                 }
-                state.configured = true;
             }
             zwlr_layer_surface_v1::Event::Closed => {
-                state.configured = false;
             }
             _ => {}
         }
@@ -295,11 +291,9 @@ fn wayland_thread(
     while running.load(Ordering::Relaxed) {
         let _ = event_queue.flush();
 
-        // Always check for new content — NOT gated by configured.
-        // Gating on configured creates a deadlock: after an unmap
-        // (empty suggestions or TTL), configured is false, so the
-        // render path is skipped, so we never attach a buffer that
-        // would trigger the compositor to send a new Configure event.
+        // Never unmap (attach NULL) — wlroots rejects buffers
+        // attached before a new Configure event arrives post-unmap.
+        // Instead, render a transparent pixmap for empty state.
         let version = {
             let s = hud_state.lock().unwrap();
             s.version
@@ -311,16 +305,7 @@ fn wayland_thread(
                 s.suggestions.clone()
             };
 
-            if suggestions.is_empty() {
-                // Unmap the surface
-                if let Some(ref surf) = wl.surface {
-                    surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
-                    surf.commit();
-                }
-            } else {
-                render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
-            }
-
+            render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
             wl.last_render_version = version;
         }
 
@@ -331,10 +316,6 @@ fn wayland_thread(
                 (s.last_update.elapsed(), !s.suggestions.is_empty())
             };
             if has_suggestions && elapsed.as_secs() >= config.suggestion_ttl_sec {
-                if let Some(ref surf) = wl.surface {
-                    surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
-                    surf.commit();
-                }
                 {
                     let mut s = hud_state.lock().unwrap();
                     s.suggestions.clear();
