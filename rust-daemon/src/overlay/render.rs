@@ -28,31 +28,13 @@ impl Renderer {
         Renderer { width, height, font_system, swash_cache }
     }
 
-    /// Count the number of visual lines after shaping with the given width constraint.
-    fn line_count(&mut self, text: &str, max_width: f32) -> usize {
-        if text.is_empty() {
-            return 0;
-        }
-        let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
-        let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        let mut buffer = buffer.borrow_with(&mut self.font_system);
-        buffer.set_size(Some(max_width), None);
-        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
-        buffer.shape_until_scroll(true);
-        buffer.layout_runs().count()
-    }
-
-    /// Shape text and render glyphs onto pixmap at the given origin.
-    fn render_text(
+    fn shape_and_collect(
         &mut self,
-        pixmap: &mut Pixmap,
         text: &str,
         max_width: f32,
-        origin_x: f32,
-        origin_y: f32,
-    ) {
+    ) -> (f32, Vec<(cosmic_text::CacheKey, i32, i32)>) {
         if text.is_empty() {
-            return;
+            return (0.0, Vec::new());
         }
         let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
@@ -61,56 +43,45 @@ impl Renderer {
         buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
         buffer.shape_until_scroll(true);
 
-        // Collect glyph cache keys and positions first (buffer borrows font_system)
+        let mut total_h = 0.0f32;
         let mut jobs: Vec<(cosmic_text::CacheKey, i32, i32)> = Vec::new();
         for run in buffer.layout_runs() {
-            let baseline_y = origin_y + run.line_y;
+            let bottom = run.line_y + run.line_height;
+            if bottom > total_h {
+                total_h = bottom;
+            }
             for glyph in run.glyphs {
-                let physical = glyph.physical((origin_x, baseline_y), 1.0);
+                let physical = glyph.physical((0.0, run.line_y), 1.0);
                 jobs.push((physical.cache_key, physical.x, physical.y));
             }
         }
-        // Drop buffer reference, then rasterize
-        drop(buffer);
-        for (cache_key, px, py) in jobs {
-            let image = self
-                .swash_cache
-                .get_image_uncached(&mut self.font_system, cache_key);
-            if let Some(image) = image {
-                blend_glyph(pixmap, &image, px, py);
-            }
-        }
+        (total_h, jobs)
     }
 
     pub fn render(&mut self, suggestions: &[(String, String)]) -> RenderResult {
         let pill_w = self.width as f32 - 2.0 * PADDING as f32;
         let max_text_w = pill_w - 2.0 * PILL_PAD;
 
-        // First pass: calculate line counts and total height
-        let mut line_counts: Vec<usize> = Vec::with_capacity(suggestions.len().min(3));
-        let mut total_h = PADDING;
+        // Gather shaped glyphs and text heights for each suggestion
+        let mut shaped: Vec<(f32, Vec<(cosmic_text::CacheKey, i32, i32)>)> = Vec::new();
+        let mut total_h = PADDING as f32;
         for (_id, text) in suggestions.iter().take(3) {
-            let n = self.line_count(text, max_text_w);
-            line_counts.push(n);
-            let block_h = n as f32 * LINE_HEIGHT;
-            total_h += (2.0 * PILL_PAD + block_h) as u32 + GAP;
+            let (text_h, jobs) = self.shape_and_collect(text, max_text_w);
+            let pill_h = 2.0 * PILL_PAD + text_h;
+            shaped.push((pill_h, jobs));
+            total_h += pill_h + GAP as f32;
         }
 
-        let h = total_h.max(1);
+        let h = (total_h as u32).max(1);
         let mut pixmap = Pixmap::new(self.width, h).unwrap();
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
 
-        // Second pass: render each pill
         let mut y = PADDING as f32;
-        for (i, (_id, text)) in suggestions.iter().take(3).enumerate() {
-            let n = line_counts[i];
-            let block_h = n as f32 * LINE_HEIGHT;
-            let pill_h = 2.0 * PILL_PAD + block_h;
-
-            // 1px subtle border
+        for (pill_h, jobs) in &shaped {
+            // 1px border
             draw_rounded_rect(
                 &mut pixmap,
-                PADDING as f32, y, pill_w, pill_h, 14.0,
+                PADDING as f32, y, pill_w, *pill_h, 14.0,
                 255, 255, 255, 15,
             );
             // Pill fill
@@ -120,10 +91,17 @@ impl Renderer {
                 15, 15, 28, 217,
             );
 
-            let text_x = PADDING as f32 + PILL_PAD;
-            let origin_y = y + PILL_PAD;
-
-            self.render_text(&mut pixmap, text, max_text_w, text_x, origin_y);
+            // Rasterize glyphs at pill position
+            let ox = (PADDING as f32 + PILL_PAD) as i32;
+            let oy = (y + PILL_PAD) as i32;
+            for (cache_key, gx, gy) in jobs {
+                let image = self
+                    .swash_cache
+                    .get_image_uncached(&mut self.font_system, *cache_key);
+                if let Some(image) = image {
+                    blend_glyph(&mut pixmap, &image, ox + gx, oy + gy);
+                }
+            }
 
             y += pill_h + GAP as f32;
         }
@@ -132,7 +110,6 @@ impl Renderer {
     }
 }
 
-/// Blend a swash glyph image onto the pixmap.
 fn blend_glyph(pixmap: &mut Pixmap, image: &SwashImage, x: i32, y: i32) {
     if !matches!(image.content, SwashContent::Mask) {
         return;
