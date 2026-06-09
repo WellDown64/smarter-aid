@@ -13,7 +13,10 @@ class IpcClient:
         self.writer: asyncio.StreamWriter | None = None
 
     async def connect(self) -> None:
-        self.reader, self.writer = await asyncio.open_unix_connection(self.socket_path)
+        # 50MB buffer limit for large base64 screenshot messages
+        self.reader, self.writer = await asyncio.open_unix_connection(
+            self.socket_path, limit=50 * 1024 * 1024
+        )
         logger.info(f"Connected to daemon at {self.socket_path}")
 
     async def disconnect(self) -> None:
@@ -34,9 +37,7 @@ class IpcClient:
         """Receive one line (JSON) from the daemon."""
         if not self.reader:
             raise RuntimeError("Not connected")
-        # Screenshots are base64-encoded, can be several MB.
-        # Default readline limit is 8KB — set to 50MB to handle 4K screens.
-        line = await self.reader.readline(limit=50 * 1024 * 1024)
+        line = await self.reader.readline()
         if not line:
             raise ConnectionError("IPC connection closed")
         return line.decode().strip()
