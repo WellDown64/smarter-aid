@@ -55,7 +55,8 @@ fn test_server_receives_display_message() {
 
     // Read initial heartbeat
     let mut buf = [0u8; 4096];
-    stream.read(&mut buf).unwrap();
+    let n = stream.read(&mut buf).unwrap();
+    assert!(n > 0, "expected heartbeat data");
 
     // Send display message (flat JSON with type discriminator)
     let json = r#"{"type":"display","suggestions":[{"id":"1","text":"test","priority":1,"level":"info"}]}"#;

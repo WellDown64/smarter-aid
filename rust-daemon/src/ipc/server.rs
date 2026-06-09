@@ -87,6 +87,8 @@ async fn handle_connection(
     }
 }
 
+/// Test-only helper: starts the server without consuming incoming messages.
+/// Callers that need to process messages should use `IpcServer::new()` directly.
 pub async fn run(socket_path: &Path) -> anyhow::Result<()> {
     let (mut server, _incoming_rx, _outgoing_tx) = IpcServer::new(socket_path)?;
     server.accept_loop().await
