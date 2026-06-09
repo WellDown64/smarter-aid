@@ -308,10 +308,12 @@ fn wayland_thread(
                 };
 
                 if suggestions.is_empty() {
+                    // Unmap the surface, then re-commit to trigger a new configure
                     if let Some(ref surf) = wl.surface {
                         surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
                         surf.commit();
                     }
+                    wl.configured = false;
                 } else {
                     render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
                 }
@@ -319,7 +321,7 @@ fn wayland_thread(
                 wl.last_render_version = version;
             }
 
-            // Auto-fade: clear after TTL
+            // Auto-fade: clear after TTL (only when surface is mapped)
             let elapsed = {
                 let s = hud_state.lock().unwrap();
                 if s.suggestions.is_empty() {
@@ -333,6 +335,7 @@ fn wayland_thread(
                     surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
                     surf.commit();
                 }
+                wl.configured = false;
                 {
                     let mut s = hud_state.lock().unwrap();
                     s.suggestions.clear();
@@ -413,29 +416,36 @@ fn render_and_present(
     suggestions: &[(String, String)],
 ) {
     let w = wl.surface_width.max(1);
-    let h = wl.surface_height.max(1);
 
-    // Render
-    let pixmap = {
+    let result = {
         let mut r = renderer.lock().unwrap();
-        if r.width != w || r.height != h {
-            *r = Renderer::new(w, h);
+        if r.width != w {
+            *r = Renderer::new(w, 120);
         }
-        r.render_suggestions(suggestions)
+        r.render(suggestions)
     };
 
+    let h = result.needed_height;
     ensure_shm_buffer(wl, shm, qh, w, h);
 
     // Copy pixmap (RGBA) → mmap (BGRA = ARGB8888 on little-endian)
-    let src = pixmap.data();
+    let src = result.pixmap.data();
     let dst = wl.mmap.as_mut().expect("mmap missing");
     let len = src.len().min(dst.len());
 
     for i in (0..len).step_by(4) {
-        dst[i] = src[i + 2];     // B ← R
-        dst[i + 1] = src[i + 1]; // G ← G
-        dst[i + 2] = src[i];     // R ← B
-        dst[i + 3] = src[i + 3]; // A ← A
+        dst[i] = src[i + 2];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i];
+        dst[i + 3] = src[i + 3];
+    }
+
+    // Resize layer surface if needed
+    if h != wl.surface_height {
+        if let Some(ref ls) = wl.layer_surface {
+            ls.set_size(w, h);
+        }
+        wl.surface_height = h;
     }
 
     if let (Some(ref surf), Some(ref buf)) = (wl.surface.as_ref(), wl.buffer.as_ref()) {

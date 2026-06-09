@@ -3,12 +3,10 @@ use smarteraidd::overlay::render::Renderer;
 #[test]
 fn test_render_empty_suggestions() {
     let renderer = Renderer::new(300, 200);
-    let pixmap = renderer.render_suggestions(&[]);
-    // Pixmap should have correct dimensions
-    assert_eq!(pixmap.width(), 300);
-    assert_eq!(pixmap.height(), 200);
-    // All pixels should be transparent (no suggestions)
-    for pixel in pixmap.data().chunks_exact(4) {
+    let result = renderer.render(&[]);
+    assert_eq!(result.pixmap.width(), 300);
+    assert_eq!(result.needed_height, 200);
+    for pixel in result.pixmap.data().chunks_exact(4) {
         assert_eq!(pixel[3], 0, "expected fully transparent pixel");
     }
 }
@@ -16,33 +14,34 @@ fn test_render_empty_suggestions() {
 #[test]
 fn test_render_single_suggestion() {
     let renderer = Renderer::new(300, 200);
-    let pixmap = renderer.render_suggestions(&[("id1".into(), "Try Ctrl+S".into())]);
-    assert_eq!(pixmap.width(), 300);
-    assert_eq!(pixmap.height(), 200);
-    // There should be some non-transparent pixels (the suggestion text/bg)
-    let has_content = pixmap
+    let result = renderer.render(&[("id1".into(), "Try Ctrl+S".into())]);
+    assert_eq!(result.pixmap.width(), 300);
+    assert!(result.needed_height >= 40); // at least one pill
+    let has_content = result
+        .pixmap
         .data()
         .chunks_exact(4)
         .any(|p| p[3] > 0);
-    assert!(has_content, "expected visible pixels in rendered suggestion");
+    assert!(has_content, "expected visible pixels");
 }
 
 #[test]
 fn test_render_multiple_suggestions() {
     let renderer = Renderer::new(300, 200);
-    let pixmap = renderer.render_suggestions(&[
-        ("id1".into(), "Suggestion 1".into()),
-        ("id2".into(), "Suggestion 2".into()),
-        ("id3".into(), "Suggestion 3".into()),
-        ("id4".into(), "Should be capped at 3".into()),
+    let result = renderer.render(&[
+        ("id1".into(), "S1".into()),
+        ("id2".into(), "S2".into()),
+        ("id3".into(), "S3".into()),
+        ("id4".into(), "S4".into()),
     ]);
-    // Only first 3 should be rendered
-    let opaque = pixmap
+    let opaque = result
+        .pixmap
         .data()
         .chunks_exact(4)
         .filter(|p| p[3] > 0)
         .count();
     assert!(opaque > 0, "expected visible content");
+    assert!(result.needed_height >= 100); // 3 pills + gaps
 }
 
 #[test]
