@@ -4,10 +4,10 @@ use tiny_skia::{Color, Pixmap};
 pub struct Renderer {
     pub width: u32,
     pub height: u32,
-    font: Option<Font>,
+    cjk_font: Option<Font>,
+    latin_font: Option<Font>,
 }
 
-/// Result of rendering: the pixmap and the suggested height for the surface.
 pub struct RenderResult {
     pub pixmap: Pixmap,
     pub needed_height: u32,
@@ -15,45 +15,63 @@ pub struct RenderResult {
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
+        let (cjk, latin) = Self::load_fonts();
         Renderer {
             width,
             height,
-            font: Self::load_font(),
+            cjk_font: cjk,
+            latin_font: latin,
         }
     }
 
-    fn load_font() -> Option<Font> {
-        let candidates: &[&str] = &[
+    fn load_fonts() -> (Option<Font>, Option<Font>) {
+        let cjk_candidates: &[&str] = &[
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+        ];
+        let latin_candidates: &[&str] = &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         ];
-        for raw in candidates {
+
+        let cjk = cjk_candidates.iter().find_map(|raw| {
             let path = shellexpand::tilde(raw);
-            if let Ok(bytes) = std::fs::read(path.as_ref()) {
-                let settings = FontSettings {
-                    collection_index: 0,
-                    ..Default::default()
-                };
-                if let Ok(font) = Font::from_bytes(bytes, settings) {
-                    log::info!("Loaded font: {}", raw);
-                    return Some(font);
-                }
-            }
-        }
-        log::warn!("No system font found");
-        None
+            std::fs::read(path.as_ref()).ok().and_then(|bytes| {
+                Font::from_bytes(bytes, FontSettings::default()).ok()
+            })
+        });
+
+        let latin = latin_candidates.iter().find_map(|raw| {
+            let path = shellexpand::tilde(raw);
+            std::fs::read(path.as_ref()).ok().and_then(|bytes| {
+                Font::from_bytes(bytes, FontSettings::default()).ok()
+            })
+        });
+
+        if cjk.is_some() { log::info!("Loaded CJK font"); }
+        if latin.is_some() { log::info!("Loaded Latin font"); }
+        if cjk.is_none() && latin.is_none() { log::warn!("No fonts found"); }
+        (cjk, latin)
     }
 
-    /// Render suggestions. Returns the pixmap and the needed height
-    /// (caller should resize surface to match).
+    /// Choose the best font for a character. Latin characters (ASCII,
+    /// punctuation) use the Latin font which has better kerning for
+    /// English. Everything else uses the CJK font.
+    fn font_for(&self, ch: char) -> &Option<Font> {
+        if ch.is_ascii() || ch.is_ascii_punctuation() {
+            self.latin_font.as_ref().or(self.cjk_font.as_ref());
+            &self.latin_font
+        } else {
+            &self.cjk_font
+        }
+    }
+
     pub fn render(&self, suggestions: &[(String, String)]) -> RenderResult {
         let count = suggestions.len().min(3) as u32;
-        let pill_h = 32u32;
-        let gap = 4u32;
-        let padding = 8u32;
+        let pill_h = 34u32;
+        let gap = 6u32;
+        let padding = 10u32;
         let needed = if count > 0 {
             padding * 2 + count * pill_h + (count - 1) * gap
         } else {
@@ -68,28 +86,16 @@ impl Renderer {
             let y = padding as f32 + (i as f32) * ((pill_h + gap) as f32);
             let bg_w = self.width as f32 - 2.0 * padding as f32;
 
-            // Frosted-glass rounded pill
             draw_rounded_rect(
                 &mut pixmap,
                 padding as f32, y, bg_w, pill_h as f32, 10.0,
                 18, 18, 32, 200,
             );
 
-            // Truncate long text at char boundary (CJK chars are 3 bytes)
-            let max_chars = 50;
-            let display_text: String = text.chars().take(max_chars).collect();
-            let display_text = if text.chars().count() > max_chars {
-                format!("{}…", display_text)
-            } else {
-                display_text
-            };
+            let text_x = padding as f32 + 16.0;
+            let text_y = y + 23.0;
 
-            let text_x = padding as f32 + 14.0;
-            let text_y = y + 22.0;
-
-            if let Some(font) = &self.font {
-                draw_text(&mut pixmap, font, &display_text, text_x, text_y, 13.0);
-            }
+            draw_mixed_text(&mut pixmap, self, &text, text_x, text_y, 13.0);
         }
 
         RenderResult {
@@ -99,14 +105,25 @@ impl Renderer {
     }
 }
 
-fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y: f32, size: f32) {
+fn draw_mixed_text(pixmap: &mut Pixmap, renderer: &Renderer, text: &str, mut cursor_x: f32, y: f32, size: f32) {
     let pw = pixmap.width() as usize;
     let ph = pixmap.height() as usize;
     let data = pixmap.data_mut();
     let max_byte = data.len();
 
     for ch in text.chars() {
-        let (metrics, coverage) = font.rasterize(ch, size);
+        // Skip if beyond pixmap width
+        if cursor_x as usize >= pw { break; }
+
+        let font_opt = renderer.font_for(ch);
+        let effective_font = match font_opt {
+            Some(f) => f,
+            None => continue,
+        };
+
+        let (metrics, coverage) = effective_font.rasterize(ch, size);
+
+        // Clamp glyph to avoid out-of-bounds
         let glyph_x = (cursor_x + metrics.xmin as f32) as isize;
         let glyph_y = (y + metrics.ymin as f32) as isize;
 
@@ -122,12 +139,13 @@ fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y:
 
                 let fg_a = cov as u32;
                 let bg_a = data[base + 3] as u32;
-                data[base] = blend(220, data[base] as u32, fg_a, bg_a);
-                data[base + 1] = blend(230, data[base + 1] as u32, fg_a, bg_a);
-                data[base + 2] = blend(245, data[base + 2] as u32, fg_a, bg_a);
+                data[base] = blend(226, data[base] as u32, fg_a, bg_a);
+                data[base + 1] = blend(232, data[base + 1] as u32, fg_a, bg_a);
+                data[base + 2] = blend(240, data[base + 2] as u32, fg_a, bg_a);
                 data[base + 3] = (fg_a + bg_a * (255 - fg_a) / 255).min(255) as u8;
             }
         }
+
         cursor_x += metrics.advance_width;
     }
 }

@@ -53,7 +53,7 @@ impl Hud {
     pub fn new(config: &DaemonConfig) -> Self {
         let state = Arc::new(Mutex::new(HudState::new()));
         let running = Arc::new(AtomicBool::new(true));
-        let renderer = Arc::new(Mutex::new(Renderer::new(600, 120)));
+        let renderer = Arc::new(Mutex::new(Renderer::new(800, 130)));
 
         let state_c = state.clone();
         let running_c = running.clone();
@@ -143,8 +143,8 @@ impl WlState {
             buffer: None,
             mmap: None,
             configured: false,
-            surface_width: 600,
-            surface_height: 120,
+            surface_width: 800,
+            surface_height: 130,
             last_render_version: 0,
         }
     }
@@ -271,7 +271,7 @@ fn wayland_thread(
         (),
     );
 
-    layer_surface.set_size(600, 120);
+    layer_surface.set_size(800, 130);
     layer_surface.set_anchor(
         zwlr_layer_surface_v1::Anchor::Bottom | zwlr_layer_surface_v1::Anchor::Right,
     );
