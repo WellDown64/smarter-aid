@@ -4,7 +4,8 @@ use tiny_skia::{Color, Pixmap};
 pub struct Renderer {
     pub width: u32,
     pub height: u32,
-    font: Option<Font>,
+    cjk_font: Option<Font>,
+    latin_font: Option<Font>,
 }
 
 pub struct RenderResult {
@@ -12,26 +13,37 @@ pub struct RenderResult {
     pub needed_height: u32,
 }
 
-const FONT_SIZE: f32 = 14.0;
-const LINE_HEIGHT: f32 = 20.0;
-const PADDING: u32 = 10;
-const GAP: u32 = 6;
-const PILL_PAD_Y: f32 = 10.0;
+const FONT_SIZE: f32 = 18.0;
+const LINE_HEIGHT: f32 = 26.0;
+const PADDING: u32 = 16;
+const GAP: u32 = 10;
+const PILL_PAD: f32 = 16.0;
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
-        let font = Self::load_font();
-        Renderer { width, height, font }
+        let (cjk, latin) = Self::load_fonts();
+        Renderer { width, height, cjk_font: cjk, latin_font: latin }
     }
 
-    fn load_font() -> Option<Font> {
-        let candidates: &[&str] = &[
+    fn load_fonts() -> (Option<Font>, Option<Font>) {
+        let cjk_candidates: &[&str] = &[
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
+        ];
+        let latin_candidates: &[&str] = &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         ];
+        let cjk = Self::try_load(cjk_candidates);
+        let latin = Self::try_load(latin_candidates);
+        if cjk.is_some() { log::info!("Loaded CJK font"); }
+        if latin.is_some() { log::info!("Loaded Latin font"); }
+        if cjk.is_none() && latin.is_none() { log::warn!("No fonts found"); }
+        (cjk, latin)
+    }
+
+    fn try_load(candidates: &[&str]) -> Option<Font> {
         for raw in candidates {
             let path = shellexpand::tilde(raw);
             if let Ok(bytes) = std::fs::read(path.as_ref()) {
@@ -41,22 +53,25 @@ impl Renderer {
                 }
             }
         }
-        log::warn!("No system font found");
         None
     }
 
-    fn font(&self) -> &Font {
-        self.font.as_ref().expect("no font loaded")
+    pub fn resolve_font(&self, ch: char) -> &Font {
+        let preferred = if ch.is_ascii_alphanumeric() || ch.is_ascii_punctuation() || ch == ' ' {
+            self.latin_font.as_ref().or(self.cjk_font.as_ref())
+        } else {
+            self.cjk_font.as_ref().or(self.latin_font.as_ref())
+        };
+        preferred.expect("no font loaded")
     }
 
-    /// Wrap text into lines that fit within max_width. Returns list of (line_text, line_width).
     fn wrap_text(&self, text: &str, max_width: f32) -> Vec<(String, f32)> {
-        let font = self.font();
         let mut lines: Vec<(String, f32)> = Vec::new();
         let mut current = String::new();
         let mut current_w = 0.0f32;
 
         for ch in text.chars() {
+            let font = self.resolve_font(ch);
             let (metrics, _) = font.rasterize(ch, FONT_SIZE);
             let ch_w = metrics.advance_width;
 
@@ -71,7 +86,6 @@ impl Renderer {
         if !current.is_empty() {
             lines.push((current, current_w));
         }
-
         if lines.is_empty() {
             lines.push((String::new(), 0.0));
         }
@@ -79,15 +93,14 @@ impl Renderer {
     }
 
     pub fn render(&self, suggestions: &[(String, String)]) -> RenderResult {
-        let max_text_w = self.width as f32 - 2.0 * PADDING as f32 - 32.0; // inset from pill edges
+        let pill_w = self.width as f32 - 2.0 * PADDING as f32;
+        let max_text_w = pill_w - 2.0 * PILL_PAD;
 
         // First pass: calculate total height
         let mut total_h = PADDING;
-        for (text, num_lines) in suggestions.iter().take(3).map(|(_, t)| {
-            let lines = self.wrap_text(t, max_text_w);
-            (t.clone(), lines.len() as u32)
-        }) {
-            total_h += PILL_PAD_Y as u32 * 2 + num_lines * LINE_HEIGHT as u32 + GAP;
+        for (_id, text) in suggestions.iter().take(3) {
+            let n = self.wrap_text(text, max_text_w).len() as u32;
+            total_h += (2.0 * PILL_PAD) as u32 + n * LINE_HEIGHT as u32 + GAP;
         }
 
         let h = total_h.max(1);
@@ -98,20 +111,26 @@ impl Renderer {
         let mut y = PADDING as f32;
         for (_id, text) in suggestions.iter().take(3) {
             let lines = self.wrap_text(text, max_text_w);
-            let pill_h = PILL_PAD_Y * 2.0 + lines.len() as f32 * LINE_HEIGHT;
+            let pill_h = 2.0 * PILL_PAD + lines.len() as f32 * LINE_HEIGHT;
 
+            // 1px subtle border (drawn as slightly larger rect behind the fill)
             draw_rounded_rect(
                 &mut pixmap,
-                PADDING as f32, y, self.width as f32 - 2.0 * PADDING as f32,
-                pill_h, 10.0,
-                18, 18, 32, 200,
+                PADDING as f32, y, pill_w, pill_h, 14.0,
+                255, 255, 255, 15,
+            );
+            // Pill fill
+            draw_rounded_rect(
+                &mut pixmap,
+                PADDING as f32 + 1.0, y + 1.0, pill_w - 2.0, pill_h - 2.0, 13.0,
+                15, 15, 28, 217,
             );
 
-            let text_x = PADDING as f32 + 16.0;
-            let mut line_y = y + PILL_PAD_Y + LINE_HEIGHT;
+            let text_x = PADDING as f32 + PILL_PAD;
+            let mut line_y = y + PILL_PAD + LINE_HEIGHT;
 
             for (line, _) in &lines {
-                draw_text(&mut pixmap, self.font(), line, text_x, line_y, FONT_SIZE);
+                draw_text(&mut pixmap, self, line, text_x, line_y, FONT_SIZE);
                 line_y += LINE_HEIGHT;
             }
 
@@ -122,7 +141,7 @@ impl Renderer {
     }
 }
 
-fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y: f32, size: f32) {
+fn draw_text(pixmap: &mut Pixmap, renderer: &Renderer, text: &str, mut cursor_x: f32, y: f32, size: f32) {
     let pw = pixmap.width() as usize;
     let ph = pixmap.height() as usize;
     let data = pixmap.data_mut();
@@ -130,6 +149,7 @@ fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y:
 
     for ch in text.chars() {
         if cursor_x as usize >= pw { break; }
+        let font = renderer.resolve_font(ch);
         let (metrics, coverage) = font.rasterize(ch, size);
         let glyph_x = (cursor_x + metrics.xmin as f32) as isize;
         let glyph_y = (y + metrics.ymin as f32) as isize;
@@ -146,9 +166,9 @@ fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y:
 
                 let fg_a = cov as u32;
                 let bg_a = data[base + 3] as u32;
-                data[base] = blend(226, data[base] as u32, fg_a, bg_a);
-                data[base + 1] = blend(232, data[base + 1] as u32, fg_a, bg_a);
-                data[base + 2] = blend(240, data[base + 2] as u32, fg_a, bg_a);
+                data[base] = blend(235, data[base] as u32, fg_a, bg_a);
+                data[base + 1] = blend(240, data[base + 1] as u32, fg_a, bg_a);
+                data[base + 2] = blend(250, data[base + 2] as u32, fg_a, bg_a);
                 data[base + 3] = (fg_a + bg_a * (255 - fg_a) / 255).min(255) as u8;
             }
         }
