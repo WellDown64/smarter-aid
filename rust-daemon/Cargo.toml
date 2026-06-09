@@ -19,7 +19,7 @@ wayland-protocols = "0.32"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 # Screenshot via XDG portal
-ashpd = { version = "0.13", features = ["tokio"] }
+ashpd = { version = "0.13", features = ["tokio", "screenshot"] }
 
 # Input capture
 evdev-rs = "0.6"
