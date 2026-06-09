@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import time
 from dataclasses import dataclass, field
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 
@@ -21,11 +21,11 @@ class LLMResponse:
 class QwenClient:
     def __init__(self, api_key: str, api_base: str, model: str):
         self.model = model
-        self.client = OpenAI(api_key=api_key, base_url=api_base)
+        self.client = AsyncOpenAI(api_key=api_key, base_url=api_base)
         self.max_retries = 3
         self.retry_delay = 2.0
 
-    def analyze(
+    async def analyze(
         self,
         screenshot_b64: str,
         prompt: str,
@@ -38,7 +38,7 @@ class QwenClient:
                 "content": [
                     {
                         "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{screenshot_b64}"},
+                        "image_url": {"url": f"data:image/png;base64,{screenshot_b64}"},
                     },
                     {
                         "type": "text",
@@ -50,7 +50,7 @@ class QwenClient:
 
         for attempt in range(self.max_retries):
             try:
-                response = self.client.chat.completions.create(
+                response = await self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
                     max_tokens=500,
@@ -63,7 +63,7 @@ class QwenClient:
             except Exception as e:
                 logger.warning(f"Qwen API error (attempt {attempt + 1}): {e}")
                 if attempt < self.max_retries - 1:
-                    time.sleep(self.retry_delay * (2 ** attempt))
+                    await asyncio.sleep(self.retry_delay * (2 ** attempt))
                 else:
                     return LLMResponse(error=str(e))
 

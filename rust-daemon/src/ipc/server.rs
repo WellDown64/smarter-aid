@@ -63,11 +63,29 @@ async fn handle_connection(
         .write_all((serde_json::to_string(&hb).unwrap() + "\n").as_bytes())
         .await;
 
+    // Use a CancellationToken to signal the writer when the read loop exits
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let writer_cancel = cancel.clone();
+
     // Spawn writer task to forward outgoing messages
     tokio::spawn(async move {
         let mut rx = outgoing_rx;
-        while let Ok(msg) = rx.recv().await {
-            let _ = writer.write_all((msg + "\n").as_bytes()).await;
+        loop {
+            tokio::select! {
+                _ = writer_cancel.cancelled() => break,
+                result = rx.recv() => match result {
+                    Ok(msg) => {
+                        if writer.write_all((msg + "\n").as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        log::warn!("Writer lagged by {} messages, resuming", n);
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+            }
         }
     });
 
@@ -85,6 +103,9 @@ async fn handle_connection(
             Err(_) => break,
         }
     }
+
+    // Signal writer to stop when read loop exits
+    cancel.cancel();
 }
 
 /// Test-only helper: starts the server without consuming incoming messages.

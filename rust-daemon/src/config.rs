@@ -13,6 +13,9 @@ pub struct DaemonConfig {
 
     #[serde(default = "default_suggestion_ttl")]
     pub suggestion_ttl_sec: u64,
+
+    #[serde(default = "default_capture_interval")]
+    pub capture_interval_sec: u64,
 }
 
 fn default_socket_path() -> String {
@@ -31,6 +34,10 @@ fn default_suggestion_ttl() -> u64 {
     15
 }
 
+fn default_capture_interval() -> u64 {
+    3
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         DaemonConfig {
@@ -38,6 +45,7 @@ impl Default for DaemonConfig {
             hud_position: default_hud_position(),
             max_suggestions_visible: default_max_suggestions(),
             suggestion_ttl_sec: default_suggestion_ttl(),
+            capture_interval_sec: default_capture_interval(),
         }
     }
 }

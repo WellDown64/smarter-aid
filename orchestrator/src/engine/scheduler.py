@@ -13,13 +13,13 @@ class DisplayScheduler:
 
     def should_display(self, suggestion_text: str) -> bool:
         key = self._text_key(suggestion_text)
-        now = time.time()
+        now = time.monotonic()
         last = self._last_displayed.get(key, 0)
         return now - last >= self.cooldown_sec
 
     def record_display(self, text: str) -> None:
         key = self._text_key(text)
-        self._last_displayed[key] = time.time()
+        self._last_displayed[key] = time.monotonic()
         self._history.append(key)
 
     def select_for_display(self, suggestions: list[str]) -> list[str]:

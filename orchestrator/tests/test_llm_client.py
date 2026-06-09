@@ -1,8 +1,10 @@
-from unittest.mock import patch, MagicMock
+import pytest
+from unittest.mock import patch, AsyncMock, MagicMock
 from src.llm.client import QwenClient, LLMResponse
 
 
-def test_client_formats_correct_request():
+@pytest.mark.asyncio
+async def test_client_formats_correct_request():
     client = QwenClient(
         api_key="sk-test",
         api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -14,8 +16,8 @@ def test_client_formats_correct_request():
         MagicMock(message=MagicMock(content='{"suggestions":["test"],"is_match":true}'))
     ]
 
-    with patch.object(client.client.chat.completions, "create", return_value=mock_response) as mock_create:
-        result = client.analyze(
+    with patch.object(client.client.chat.completions, "create", new_callable=AsyncMock, return_value=mock_response) as mock_create:
+        result = await client.analyze(
             screenshot_b64="fake_image_data",
             prompt="You are a productivity assistant",
             scene_description="编程场景",
@@ -28,18 +30,22 @@ def test_client_formats_correct_request():
     content = messages[0]["content"]
     assert any(c["type"] == "image_url" for c in content)
     assert any(c["type"] == "text" for c in content)
+    # Verify MIME type is PNG
+    image_content = [c for c in content if c["type"] == "image_url"][0]
+    assert "image/png" in image_content["image_url"]["url"]
 
 
-def test_client_handles_api_error():
+@pytest.mark.asyncio
+async def test_client_handles_api_error():
     client = QwenClient(
         api_key="sk-test",
         api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
         model="qwen3.7-plus",
     )
 
-    with patch.object(client.client.chat.completions, "create", side_effect=Exception("API error")):
-        with patch("time.sleep"):  # skip backoff sleep
-            result = client.analyze("fake", "prompt", "scene")
+    with patch.object(client.client.chat.completions, "create", new_callable=AsyncMock, side_effect=Exception("API error")):
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            result = await client.analyze("fake", "prompt", "scene")
             assert result.error is not None
             assert "API error" in result.error
 

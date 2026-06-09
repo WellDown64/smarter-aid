@@ -58,8 +58,15 @@ class AppConfig:
 def load_config(path: str) -> AppConfig:
     import tomllib
 
-    with open(path, "rb") as f:
-        data = tomllib.load(f)
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
+        raise ConfigError(f"Config file not found: {path}")
+    except PermissionError:
+        raise ConfigError(f"Permission denied reading config: {path}")
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"Invalid TOML in config {path}: {e}")
 
     general = GeneralConfig(**data.get("general", {}))
     privacy = PrivacyConfig(**data.get("privacy", {}))
@@ -68,6 +75,11 @@ def load_config(path: str) -> AppConfig:
     scenes = [SceneConfig(**s) for s in data.get("scenes", [])]
 
     return AppConfig(general=general, privacy=privacy, llm=llm, scenes=scenes)
+
+
+class ConfigError(Exception):
+    """Configuration loading error."""
+    pass
 
 
 def _env(name: str, default: str) -> str:

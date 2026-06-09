@@ -1,6 +1,7 @@
 """Integration test: mock Rust daemon -> orchestrator processing pipeline."""
 
-from unittest.mock import patch, MagicMock
+import pytest
+from unittest.mock import patch, AsyncMock
 
 from src.config.loader import AppConfig, GeneralConfig, PrivacyConfig, LLMConfig, SceneConfig
 from src.llm.client import QwenClient, LLMResponse
@@ -21,7 +22,8 @@ def make_test_config():
     )
 
 
-def test_full_pipeline_with_mock_llm():
+@pytest.mark.asyncio
+async def test_full_pipeline_with_mock_llm():
     """Test the complete pipeline from config -> LLM -> dedup -> rank -> schedule -> KB -> export."""
     # 1. Config
     config = make_test_config()
@@ -30,12 +32,12 @@ def test_full_pipeline_with_mock_llm():
     assert len(errors) == 0, f"Config errors: {errors}"
 
     # 2. Mock LLM
-    with patch.object(QwenClient, "analyze", return_value=LLMResponse(
+    with patch.object(QwenClient, "analyze", new_callable=AsyncMock, return_value=LLMResponse(
         suggestions=["Use Ctrl+S to save", "Try Alt+Tab to switch", "Use Ctrl+S to save file"],
         is_match=True,
     )):
         client = QwenClient(api_key="x", api_base="x", model="x")
-        result = client.analyze("fake_screenshot", "prompt", "scene")
+        result = await client.analyze("fake_screenshot", "prompt", "scene")
         assert len(result.suggestions) == 3
         assert not result.error
 
@@ -72,16 +74,16 @@ def test_full_pipeline_with_mock_llm():
     db.close()
 
 
-def test_scene_mismatch_flow():
+@pytest.mark.asyncio
+async def test_scene_mismatch_flow():
     """Test that scene mismatch is properly detected."""
-    config = make_test_config()
-    with patch.object(QwenClient, "analyze", return_value=LLMResponse(
+    with patch.object(QwenClient, "analyze", new_callable=AsyncMock, return_value=LLMResponse(
         suggestions=[],
         is_match=False,
         match_reason="当前是游戏画面，不是编程环境",
     )):
         client = QwenClient(api_key="x", api_base="x", model="x")
-        result = client.analyze("fake", "prompt", "scene")
+        result = await client.analyze("fake", "prompt", "scene")
         assert result.is_match is False
         assert "游戏" in result.match_reason
         assert result.suggestions == []

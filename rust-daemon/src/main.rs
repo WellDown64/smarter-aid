@@ -31,6 +31,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let socket_path = Path::new(&config.socket_path);
+    let interval_secs = config.capture_interval_sec;
 
     // Start IPC server (channels: incoming=IncomingMessage, outgoing=String)
     let (mut ipc_server, incoming_tx, outgoing_rx) =
@@ -50,7 +51,11 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Background: forward incoming messages to HUD
+    // Shared pause state — clone for the handler task
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let paused_fwd = paused.clone();
+
+    // Background: forward incoming messages to HUD and update pause state
     let hud_fwd = hud.clone();
     let mut incoming_rx = incoming_tx;
     tokio::spawn(async move {
@@ -65,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
                     hud_fwd.update_suggestions(texts);
                 }
                 IncomingMessage::Pause(p) => {
+                    paused_fwd.store(p.paused, std::sync::atomic::Ordering::SeqCst);
                     if p.paused {
                         hud_fwd.show_pause_indicator();
                     } else {
@@ -75,9 +81,6 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
-
-    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let interval_secs = 3u64;
 
     // Main capture loop
     loop {
@@ -98,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
                 msg_type: "capture".into(),
                 timestamp: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
+                    .unwrap_or_default()
                     .as_secs_f64(),
                 screenshot: screenshot_b64,
                 events,

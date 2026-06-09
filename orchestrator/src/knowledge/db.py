@@ -85,7 +85,10 @@ class KnowledgeDB:
         return cursor.fetchall()
 
     def cleanup(self, retention_hours: int = 24) -> int:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).isoformat()
+        # Use strftime to match SQLite CURRENT_TIMESTAMP format: "YYYY-MM-DD HH:MM:SS"
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=retention_hours)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
         cursor = self.conn.execute(
             "DELETE FROM suggestions WHERE created_at < ?", (cutoff,)
         )

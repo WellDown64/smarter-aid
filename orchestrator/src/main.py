@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import signal
 import sys
 from pathlib import Path
 
-from src.config.loader import load_config
+from src.config.loader import load_config, ConfigError
 from src.config.validator import validate_config
 from src.ipc.client import IpcClient
 from src.ipc.protocol import (
@@ -41,7 +42,12 @@ async def main() -> None:
         _write_default_config()
         return
 
-    config = load_config(config_path)
+    try:
+        config = load_config(config_path)
+    except ConfigError as e:
+        logger.error(f"Config error: {e}")
+        return
+
     errors = validate_config(config)
     if errors:
         for e in errors:
@@ -77,21 +83,24 @@ async def main() -> None:
 
     client = IpcClient("/tmp/smarteraidd.sock")
     paused = False
+    shutdown = asyncio.Event()
+    last_screenshot_hash: str | None = None
 
-    # Signal handlers for pause/resume
-    async def on_pause() -> None:
-        nonlocal paused
-        paused = not paused
-        pause_msg = build_client_message(PauseMessage(paused=paused))
-        try:
-            await client.send(pause_msg)
-        except Exception:
-            pass
-        logger.info(f"{'Paused' if paused else 'Resumed'}")
+    # SIGINT/SIGTERM: first press = graceful shutdown, second press = force
+    shutdown_count = 0
+
+    def on_signal() -> None:
+        nonlocal shutdown_count
+        shutdown_count += 1
+        if shutdown_count >= 2:
+            logger.warning("Force quitting")
+            sys.exit(1)
+        logger.info("Shutting down (press again to force)...")
+        shutdown.set()
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda: asyncio.ensure_future(on_pause()))
+        loop.add_signal_handler(sig, on_signal)
 
     # Connect to daemon
     try:
@@ -109,13 +118,25 @@ async def main() -> None:
     logger.info(f"Active scene: {active_scene.name}")
     interval = config.general.capture_interval_sec
 
-    while True:
+    while not shutdown.is_set():
         try:
-            raw = await client.receive_raw()
+            raw = await asyncio.wait_for(client.receive_raw(), timeout=5.0)
             server_msg = parse_server_message(raw)
+        except asyncio.TimeoutError:
+            continue
         except Exception as e:
-            logger.error(f"IPC receive error: {e}")
+            logger.error(f"IPC receive error: {e}, attempting reconnect...")
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
             await asyncio.sleep(1)
+            try:
+                await client.connect()
+                logger.info("Reconnected to daemon")
+            except Exception as reconnect_err:
+                logger.error(f"Reconnect failed: {reconnect_err}, retrying...")
+                await asyncio.sleep(3)
             continue
 
         if isinstance(server_msg, HeartbeatMessage):
@@ -129,8 +150,14 @@ async def main() -> None:
 
         capture = server_msg
 
+        # Idle detection: skip LLM call if screenshot unchanged
+        current_hash = hashlib.md5(capture.screenshot.encode()).hexdigest()
+        if last_screenshot_hash == current_hash and not capture.events:
+            continue
+        last_screenshot_hash = current_hash
+
         # Scene detection + LLM analysis
-        response = detector.detect(
+        response = await detector.detect(
             screenshot_b64=capture.screenshot,
             active_scene=active_scene,
         )
@@ -203,7 +230,14 @@ async def main() -> None:
                 source_prompt=active_scene.prompt,
             )
 
-        await asyncio.sleep(interval)
+    # Graceful shutdown
+    logger.info("Shutting down...")
+    try:
+        await client.disconnect()
+    except Exception:
+        pass
+    db.close()
+    logger.info("Goodbye")
 
 
 def _find_config() -> str | None:
