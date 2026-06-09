@@ -6,8 +6,10 @@ pub struct Renderer {
     pub height: u32,
     cjk_font: Option<Font>,
     latin_font: Option<Font>,
-    ascent: f32,
-    descent: f32,
+    /// Max distance glyphs extend above the baseline (in pixmap pixels).
+    above: f32,
+    /// Max distance glyphs extend below the baseline.
+    below: f32,
 }
 
 pub struct RenderResult {
@@ -24,8 +26,9 @@ const PILL_PAD: f32 = 16.0;
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
         let (cjk, latin) = Self::load_fonts();
-        let (ascent, descent) = Self::compute_line_metrics(cjk.as_ref(), latin.as_ref());
-        Renderer { width, height, cjk_font: cjk, latin_font: latin, ascent, descent }
+        let (above, below) = Self::measure_glyph_extents(cjk.as_ref(), latin.as_ref());
+        log::info!("Glyph extents: above={above:.1}, below={below:.1}");
+        Renderer { width, height, cjk_font: cjk, latin_font: latin, above, below }
     }
 
     fn load_fonts() -> (Option<Font>, Option<Font>) {
@@ -46,14 +49,26 @@ impl Renderer {
         (cjk, latin)
     }
 
-    fn compute_line_metrics(cjk: Option<&Font>, latin: Option<&Font>) -> (f32, f32) {
-        let cjk_m = cjk.and_then(|f| f.horizontal_line_metrics(FONT_SIZE));
-        let latin_m = latin.and_then(|f| f.horizontal_line_metrics(FONT_SIZE));
-        let asc = cjk_m.map(|m| m.ascent).unwrap_or(0.0)
-            .max(latin_m.map(|m| m.ascent).unwrap_or(0.0));
-        let desc = cjk_m.map(|m| m.descent).unwrap_or(0.0)
-            .max(latin_m.map(|m| m.descent).unwrap_or(0.0));
-        (asc, desc)
+    /// Measure actual glyph bounding-box extents relative to baseline.
+    fn measure_glyph_extents(cjk: Option<&Font>, latin: Option<&Font>) -> (f32, f32) {
+        let probe = ['A', 'M', 'W', 'a', 'g', 'y', '0', '.', ',', '!', '中', '文', '！', '，', '。'];
+        let mut max_above = 0.0f32;
+        let mut max_below = 0.0f32;
+        for font_opt in [cjk, latin].iter() {
+            let font = match font_opt {
+                Some(f) => f,
+                None => continue,
+            };
+            for ch in &probe {
+                let (m, cov) = font.rasterize(*ch, FONT_SIZE);
+                if cov.iter().all(|&x| x == 0) { continue; }
+                let above = (-m.ymin) as f32;
+                let below = m.height as f32 - above;
+                max_above = max_above.max(above);
+                max_below = max_below.max(below);
+            }
+        }
+        (max_above, max_below)
     }
 
     fn try_load(candidates: &[&str]) -> Option<Font> {
@@ -109,12 +124,17 @@ impl Renderer {
         let pill_w = self.width as f32 - 2.0 * PADDING as f32;
         let max_text_w = pill_w - 2.0 * PILL_PAD;
 
-        // Text block: baseline sits ascent above the content top, descent below
-        // Per line: block height = ascent + descent. Multi-line: add LINE_HEIGHT per extra line.
+        // Text block height per line: the glyph bounding box = above + below.
+        // Multi-line: first line's above + last line's below + (n-1)*LINE_HEIGHT in between.
+        // Use LINE_HEIGHT for inter-line spacing (it's larger than above+below for breathing room).
         let mut total_h = PADDING;
         for (_id, text) in suggestions.iter().take(3) {
-            let n = self.wrap_text(text, max_text_w).len() as u32;
-            let block_h = self.ascent + self.descent + (n - 1) as f32 * LINE_HEIGHT;
+            let n = self.wrap_text(text, max_text_w).len();
+            let block_h = if n == 0 {
+                0.0
+            } else {
+                self.above + self.below + (n - 1) as f32 * LINE_HEIGHT
+            };
             total_h += (2.0 * PILL_PAD + block_h) as u32 + GAP;
         }
 
@@ -125,7 +145,12 @@ impl Renderer {
         let mut y = PADDING as f32;
         for (_id, text) in suggestions.iter().take(3) {
             let lines = self.wrap_text(text, max_text_w);
-            let block_h = self.ascent + self.descent + (lines.len() - 1) as f32 * LINE_HEIGHT;
+            let n = lines.len();
+            let block_h = if n == 0 {
+                0.0
+            } else {
+                self.above + self.below + (n - 1) as f32 * LINE_HEIGHT
+            };
             let pill_h = 2.0 * PILL_PAD + block_h;
 
             // 1px border
@@ -142,8 +167,8 @@ impl Renderer {
             );
 
             let text_x = PADDING as f32 + PILL_PAD;
-            // First baseline: pill top + PILL_PAD + ascent
-            let mut line_y = y + PILL_PAD + self.ascent;
+            // Baseline: pill top + PILL_PAD + above (leaves PILL_PAD space above tallest glyph)
+            let mut line_y = y + PILL_PAD + self.above;
 
             for (line, _) in &lines {
                 draw_text(&mut pixmap, self, line, text_x, line_y, FONT_SIZE);
