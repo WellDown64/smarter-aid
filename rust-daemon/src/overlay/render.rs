@@ -1,6 +1,4 @@
-use cosmic_text::{
-    Attrs, Buffer, CacheKey, FontSystem, Metrics, Shaping, SwashCache, SwashContent, SwashImage,
-};
+use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache};
 use tiny_skia::{Color, Pixmap};
 
 pub struct Renderer {
@@ -28,57 +26,40 @@ impl Renderer {
         Renderer { width, height, font_system, swash_cache }
     }
 
-    fn shape_and_collect(
+    fn shape_and_measure(
         &mut self,
         text: &str,
         max_width: f32,
-    ) -> (f32, Vec<(CacheKey, i32, i32)>) {
+    ) -> (f32, Buffer) {
         if text.is_empty() {
-            return (0.0, Vec::new());
+            return (0.0, Buffer::new(&mut self.font_system, Metrics::new(FONT_SIZE, LINE_HEIGHT)));
         }
         let metrics = Metrics::new(FONT_SIZE, LINE_HEIGHT);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
-        let mut buf = buffer.borrow_with(&mut self.font_system);
-        buf.set_size(Some(max_width), None);
-        buf.set_text(text, &Attrs::new(), Shaping::Advanced, None);
-        buf.shape_until_scroll(true);
+        buffer.set_size(Some(max_width), None);
+        buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+        buffer.shape_until_scroll(&mut self.font_system, true);
 
         let mut total_h = 0.0f32;
-        let mut jobs: Vec<(CacheKey, i32, i32)> = Vec::new();
-
-        for run in buf.layout_runs() {
+        for run in buffer.layout_runs() {
             let bottom = run.line_y + run.line_height;
             if bottom > total_h {
                 total_h = bottom;
             }
-            for glyph in run.glyphs {
-                // X: glyph.x is the hitbox X within the line
-                // Y: run.line_y (baseline) + glyph.y_offset * font_size (glyph ascent from baseline)
-                let gy = run.line_y + glyph.y_offset * FONT_SIZE;
-                let (cache_key, px, py) = CacheKey::new(
-                    glyph.font_id,
-                    glyph.glyph_id,
-                    FONT_SIZE,
-                    (glyph.x, gy),
-                    glyph.font_weight,
-                    glyph.cache_key_flags,
-                );
-                jobs.push((cache_key, px, py));
-            }
         }
-        (total_h, jobs)
+        (total_h, buffer)
     }
 
     pub fn render(&mut self, suggestions: &[(String, String)]) -> RenderResult {
         let pill_w = self.width as f32 - 2.0 * PADDING as f32;
         let max_text_w = pill_w - 2.0 * PILL_PAD;
 
-        let mut shaped: Vec<(f32, Vec<(CacheKey, i32, i32)>)> = Vec::new();
+        let mut shaped: Vec<(f32, Buffer)> = Vec::new();
         let mut total_h = PADDING as f32;
         for (_id, text) in suggestions.iter().take(3) {
-            let (text_h, jobs) = self.shape_and_collect(text, max_text_w);
+            let (text_h, buffer) = self.shape_and_measure(text, max_text_w);
             let pill_h = 2.0 * PILL_PAD + text_h;
-            shaped.push((pill_h, jobs));
+            shaped.push((pill_h, buffer));
             total_h += pill_h + GAP as f32;
         }
 
@@ -87,7 +68,7 @@ impl Renderer {
         pixmap.fill(Color::from_rgba8(0, 0, 0, 0));
 
         let mut y = PADDING as f32;
-        for (pill_h, jobs) in &shaped {
+        for (pill_h, buffer) in &mut shaped {
             // 1px border
             draw_rounded_rect(
                 &mut pixmap,
@@ -97,62 +78,54 @@ impl Renderer {
             // Pill fill
             draw_rounded_rect(
                 &mut pixmap,
-                PADDING as f32 + 1.0, y + 1.0, pill_w - 2.0, pill_h - 2.0, 13.0,
+                PADDING as f32 + 1.0, y + 1.0, pill_w - 2.0, *pill_h - 2.0, 13.0,
                 15, 15, 28, 217,
             );
 
             let ox = (PADDING as f32 + PILL_PAD) as i32;
             let oy = (y + PILL_PAD) as i32;
-            for (cache_key, gx, gy) in jobs {
-                let image = self
-                    .swash_cache
-                    .get_image_uncached(&mut self.font_system, *cache_key);
-                if let Some(image) = image {
-                    blend_glyph(&mut pixmap, &image, ox + gx, oy + gy);
-                }
-            }
+            buffer.draw(
+                &mut self.font_system,
+                &mut self.swash_cache,
+                cosmic_text::Color::rgb(235, 240, 250),
+                |gx, gy, _w, _h, color| {
+                    let px = ox + gx;
+                    let py = oy + gy;
+                    blend_pixel(&mut pixmap, px, py, color);
+                },
+            );
 
-            y += pill_h + GAP as f32;
+            y += *pill_h + GAP as f32;
         }
 
         RenderResult { pixmap, needed_height: h }
     }
 }
 
-fn blend_glyph(pixmap: &mut Pixmap, image: &SwashImage, x: i32, y: i32) {
-    if !matches!(image.content, SwashContent::Mask) {
+fn blend_pixel(pixmap: &mut Pixmap, x: i32, y: i32, color: cosmic_text::Color) {
+    let fg_a = color.a() as u32;
+    if fg_a == 0 {
         return;
     }
-    let p = image.placement;
-    let px = x + p.left;
-    let py = y + p.top;
-    let pw = pixmap.width() as i32;
-    let ph = pixmap.height() as i32;
-    let data = pixmap.data_mut();
-    let max_byte = data.len();
-
-    for row in 0..p.height as i32 {
-        for col in 0..p.width as i32 {
-            let alpha = image.data[(row as usize * p.width as usize) + col as usize] as u32;
-            if alpha == 0 {
-                continue;
-            }
-            let dx = px + col;
-            let dy = py + row;
-            if dx < 0 || dy < 0 || dx >= pw || dy >= ph {
-                continue;
-            }
-            let base = ((dy as usize * pw as usize) + dx as usize) * 4;
-            if base + 3 >= max_byte {
-                continue;
-            }
-            let bg_a = data[base + 3] as u32;
-            data[base] = blend(235, data[base] as u32, alpha, bg_a);
-            data[base + 1] = blend(240, data[base + 1] as u32, alpha, bg_a);
-            data[base + 2] = blend(250, data[base + 2] as u32, alpha, bg_a);
-            data[base + 3] = (alpha + bg_a * (255 - alpha) / 255).min(255) as u8;
-        }
+    if x < 0 || y < 0 {
+        return;
     }
+    let ux = x as u32;
+    let uy = y as u32;
+    if ux >= pixmap.width() || uy >= pixmap.height() {
+        return;
+    }
+    let stride = pixmap.width() as usize;
+    let data = pixmap.data_mut();
+    let base = (uy as usize * stride + ux as usize) * 4;
+    if base + 3 >= data.len() {
+        return;
+    }
+    let bg_a = data[base + 3] as u32;
+    data[base] = blend(color.r() as u32, data[base] as u32, fg_a, bg_a);
+    data[base + 1] = blend(color.g() as u32, data[base + 1] as u32, fg_a, bg_a);
+    data[base + 2] = blend(color.b() as u32, data[base + 2] as u32, fg_a, bg_a);
+    data[base + 3] = (fg_a + bg_a * (255 - fg_a) / 255).min(255) as u8;
 }
 
 fn blend(fg: u32, bg: u32, fg_a: u32, bg_a: u32) -> u8 {

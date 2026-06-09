@@ -295,71 +295,77 @@ fn wayland_thread(
     while running.load(Ordering::Relaxed) {
         let _ = event_queue.flush();
 
-        if wl.configured {
-            let version = {
+        // Always check for new content — NOT gated by configured.
+        // Gating on configured creates a deadlock: after an unmap
+        // (empty suggestions or TTL), configured is false, so the
+        // render path is skipped, so we never attach a buffer that
+        // would trigger the compositor to send a new Configure event.
+        let version = {
+            let s = hud_state.lock().unwrap();
+            s.version
+        };
+
+        if version != wl.last_render_version {
+            let suggestions = {
                 let s = hud_state.lock().unwrap();
-                s.version
+                s.suggestions.clone()
             };
 
-            if version != wl.last_render_version {
-                let suggestions = {
-                    let s = hud_state.lock().unwrap();
-                    s.suggestions.clone()
-                };
-
-                if suggestions.is_empty() {
-                    // Unmap the surface, then re-commit to trigger a new configure
-                    if let Some(ref surf) = wl.surface {
-                        surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
-                        surf.commit();
-                    }
-                    wl.configured = false;
-                } else {
-                    render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
-                }
-
-                wl.last_render_version = version;
-            }
-
-            // Auto-fade: clear after TTL (only when surface is mapped)
-            let elapsed = {
-                let s = hud_state.lock().unwrap();
-                if s.suggestions.is_empty() {
-                    std::time::Duration::ZERO
-                } else {
-                    s.last_update.elapsed()
-                }
-            };
-            if elapsed.as_secs() >= config.suggestion_ttl_sec && wl.last_render_version > 0 {
+            if suggestions.is_empty() {
+                // Unmap the surface
                 if let Some(ref surf) = wl.surface {
                     surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
                     surf.commit();
                 }
-                wl.configured = false;
+            } else {
+                render_and_present(&mut wl, &renderer, &shm, &qh, &suggestions);
+            }
+
+            wl.last_render_version = version;
+        }
+
+        // Auto-fade: clear after TTL (only when surface has active content)
+        if wl.last_render_version > 0 {
+            let (elapsed, has_suggestions) = {
+                let s = hud_state.lock().unwrap();
+                (s.last_update.elapsed(), !s.suggestions.is_empty())
+            };
+            if has_suggestions && elapsed.as_secs() >= config.suggestion_ttl_sec {
+                if let Some(ref surf) = wl.surface {
+                    surf.attach(None as Option<&wl_buffer::WlBuffer>, 0, 0);
+                    surf.commit();
+                }
                 {
                     let mut s = hud_state.lock().unwrap();
                     s.suggestions.clear();
+                    s.version += 1;
                 }
                 wl.last_render_version = 0;
             }
         }
 
         // Non-blocking dispatch of already-queued events
-        let dispatched = event_queue.dispatch_pending(&mut wl).unwrap_or(0);
-
-        if dispatched == 0 {
-            if let Some(guard) = event_queue.prepare_read() {
-                let fd = guard.connection_fd();
-                let raw_fd = fd.as_raw_fd();
-                let mut pfd = libc::pollfd {
-                    fd: raw_fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                unsafe { libc::poll(&mut pfd, 1, 50) };
-                let _ = guard.read();
+        match event_queue.dispatch_pending(&mut wl) {
+            Ok(n) if n > 0 => { /* events handled */ }
+            Ok(_) => {
+                // No pending events — poll for more with timeout
+                if let Some(guard) = event_queue.prepare_read() {
+                    let fd = guard.connection_fd();
+                    let raw_fd = fd.as_raw_fd();
+                    let mut pfd = libc::pollfd {
+                        fd: raw_fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    unsafe { libc::poll(&mut pfd, 1, 50) };
+                    let _ = guard.read();
+                }
+                let _ = event_queue.dispatch_pending(&mut wl);
             }
-            let _ = event_queue.dispatch_pending(&mut wl);
+            Err(e) => {
+                log::error!("Wayland dispatch error: {e}");
+                break;
+            }
         }
     }
 
