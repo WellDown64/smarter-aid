@@ -53,7 +53,7 @@ impl Hud {
     pub fn new(config: &DaemonConfig) -> Self {
         let state = Arc::new(Mutex::new(HudState::new()));
         let running = Arc::new(AtomicBool::new(true));
-        let renderer = Arc::new(Mutex::new(Renderer::new(400, 300)));
+        let renderer = Arc::new(Mutex::new(Renderer::new(600, 120)));
 
         let state_c = state.clone();
         let running_c = running.clone();
@@ -143,8 +143,8 @@ impl WlState {
             buffer: None,
             mmap: None,
             configured: false,
-            surface_width: 400,
-            surface_height: 300,
+            surface_width: 600,
+            surface_height: 120,
             last_render_version: 0,
         }
     }
@@ -271,7 +271,7 @@ fn wayland_thread(
         (),
     );
 
-    layer_surface.set_size(400, 200);
+    layer_surface.set_size(600, 120);
     layer_surface.set_anchor(
         zwlr_layer_surface_v1::Anchor::Bottom | zwlr_layer_surface_v1::Anchor::Right,
     );
@@ -374,7 +374,13 @@ fn ensure_shm_buffer(
     h: u32,
 ) {
     let stride = (w * 4) as i32;
-    let size = (stride * h as i32) as usize;
+    let need_size = (stride * h as i32) as usize;
+    let current_size = wl.mmap.as_ref().map(|m| m.len()).unwrap_or(0);
+
+    // Only recreate if size changed or no buffer exists
+    if current_size == need_size && wl.buffer.is_some() {
+        return;
+    }
 
     // Tear down old buffer
     if let Some(buf) = wl.buffer.take() {
@@ -386,12 +392,12 @@ fn ensure_shm_buffer(
     wl.mmap.take();
 
     let file = tempfile().expect("SHM tempfile");
-    file.set_len(size as u64).expect("SHM set_len");
+    file.set_len(need_size as u64).expect("SHM set_len");
 
     let mmap = unsafe { MmapMut::map_mut(&file).expect("SHM mmap") };
 
     let raw_fd = file.as_fd();
-    let pool = shm.create_pool(raw_fd, size as i32, qh, ());
+    let pool = shm.create_pool(raw_fd, need_size as i32, qh, ());
     let buffer = pool.create_buffer(0, w as i32, h as i32, stride, wl_shm::Format::Argb8888, qh, ());
 
     wl.pool = Some(pool);
