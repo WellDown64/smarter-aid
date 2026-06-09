@@ -4,8 +4,7 @@ use tiny_skia::{Color, Pixmap};
 pub struct Renderer {
     pub width: u32,
     pub height: u32,
-    cjk_font: Option<Font>,
-    latin_font: Option<Font>,
+    font: Option<Font>,
 }
 
 pub struct RenderResult {
@@ -13,77 +12,51 @@ pub struct RenderResult {
     pub needed_height: u32,
 }
 
-const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 18.0;
+const FONT_SIZE: f32 = 14.0;
+const LINE_HEIGHT: f32 = 20.0;
 const PADDING: u32 = 10;
 const GAP: u32 = 6;
-const PILL_PAD_Y: f32 = 10.0; // vertical padding inside pill
+const PILL_PAD_Y: f32 = 10.0;
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Self {
-        let (cjk, latin) = Self::load_fonts();
-        Renderer { width, height, cjk_font: cjk, latin_font: latin }
+        let font = Self::load_font();
+        Renderer { width, height, font }
     }
 
-    fn load_fonts() -> (Option<Font>, Option<Font>) {
-        let cjk_candidates: &[&str] = &[
+    fn load_font() -> Option<Font> {
+        let candidates: &[&str] = &[
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-        ];
-        let latin_candidates: &[&str] = &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         ];
-        let cjk = cjk_candidates.iter().find_map(|raw| {
+        for raw in candidates {
             let path = shellexpand::tilde(raw);
-            std::fs::read(path.as_ref()).ok().and_then(|bytes| {
-                Font::from_bytes(bytes, FontSettings::default()).ok()
-            })
-        });
-        let latin = latin_candidates.iter().find_map(|raw| {
-            let path = shellexpand::tilde(raw);
-            std::fs::read(path.as_ref()).ok().and_then(|bytes| {
-                Font::from_bytes(bytes, FontSettings::default()).ok()
-            })
-        });
-        if cjk.is_some() { log::info!("Loaded CJK font"); }
-        if latin.is_some() { log::info!("Loaded Latin font"); }
-        if cjk.is_none() && latin.is_none() { log::warn!("No fonts found"); }
-        (cjk, latin)
+            if let Ok(bytes) = std::fs::read(path.as_ref()) {
+                if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
+                    log::info!("Loaded font: {}", raw);
+                    return Some(font);
+                }
+            }
+        }
+        log::warn!("No system font found");
+        None
     }
 
-    fn font_for(&self, ch: char) -> &Option<Font> {
-        if ch.is_ascii_alphanumeric() || ch.is_ascii_punctuation() || ch == ' ' {
-            if self.latin_font.is_some() { &self.latin_font } else { &self.cjk_font }
-        } else {
-            if self.cjk_font.is_some() { &self.cjk_font } else { &self.latin_font }
-        }
-    }
-
-    /// Measure the pixel width of a text string using the appropriate fonts.
-    fn measure_width(&self, text: &str) -> f32 {
-        let mut width = 0.0f32;
-        for ch in text.chars() {
-            let font = match self.font_for(ch) {
-                Some(f) => f, None => continue,
-            };
-            let (metrics, _) = font.rasterize(ch, FONT_SIZE);
-            width += metrics.advance_width;
-        }
-        width
+    fn font(&self) -> &Font {
+        self.font.as_ref().expect("no font loaded")
     }
 
     /// Wrap text into lines that fit within max_width. Returns list of (line_text, line_width).
     fn wrap_text(&self, text: &str, max_width: f32) -> Vec<(String, f32)> {
+        let font = self.font();
         let mut lines: Vec<(String, f32)> = Vec::new();
         let mut current = String::new();
         let mut current_w = 0.0f32;
 
         for ch in text.chars() {
-            let font = match self.font_for(ch) {
-                Some(f) => f, None => continue,
-            };
             let (metrics, _) = font.rasterize(ch, FONT_SIZE);
             let ch_w = metrics.advance_width;
 
@@ -138,7 +111,7 @@ impl Renderer {
             let mut line_y = y + PILL_PAD_Y + LINE_HEIGHT;
 
             for (line, _) in &lines {
-                draw_mixed_text(&mut pixmap, self, line, text_x, line_y, FONT_SIZE);
+                draw_text(&mut pixmap, self.font(), line, text_x, line_y, FONT_SIZE);
                 line_y += LINE_HEIGHT;
             }
 
@@ -149,7 +122,7 @@ impl Renderer {
     }
 }
 
-fn draw_mixed_text(pixmap: &mut Pixmap, renderer: &Renderer, text: &str, mut cursor_x: f32, y: f32, size: f32) {
+fn draw_text(pixmap: &mut Pixmap, font: &Font, text: &str, mut cursor_x: f32, y: f32, size: f32) {
     let pw = pixmap.width() as usize;
     let ph = pixmap.height() as usize;
     let data = pixmap.data_mut();
@@ -157,10 +130,6 @@ fn draw_mixed_text(pixmap: &mut Pixmap, renderer: &Renderer, text: &str, mut cur
 
     for ch in text.chars() {
         if cursor_x as usize >= pw { break; }
-
-        let font = match renderer.font_for(ch) {
-            Some(f) => f, None => continue,
-        };
         let (metrics, coverage) = font.rasterize(ch, size);
         let glyph_x = (cursor_x + metrics.xmin as f32) as isize;
         let glyph_y = (y + metrics.ymin as f32) as isize;
