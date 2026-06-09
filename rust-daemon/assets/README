@@ -1,0 +1,5 @@
+Download JetBrainsMono-Regular.ttf from:
+https://github.com/JetBrains/JetBrainsMono/releases
+
+Place the .ttf file in this directory for the HUD renderer.
+Alternatively, specify a system font path in config.

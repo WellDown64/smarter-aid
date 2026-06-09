@@ -1,0 +1,27 @@
+[general]
+capture_interval_sec = 3
+hud_position = "bottom-right"
+language = "zh"
+max_suggestions_visible = 3
+suggestion_ttl_sec = 15
+
+[privacy]
+retention_hours = 24
+encryption = true
+hotkey_pause = "Ctrl+Shift+P"
+
+[llm]
+provider = "qwen"
+model = "qwen3.7-plus"
+api_base = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+api_key = ""
+
+[[scenes]]
+name = "编程"
+scene_description = "编程开发环境，包括代码编辑器、IDE、终端等，用户在编写、调试或阅读代码"
+prompt = "你是一个编程效率助手。观察用户的IDE操作，建议可用的快捷键、代码优化、重构机会。给出具体的快捷键组合和操作步骤。"
+
+[[scenes]]
+name = "通用"
+scene_description = "通用桌面场景，包括浏览网页、处理文档、文件管理等日常操作"
+prompt = "你是一个通用效率助手。观察用户当前屏幕，发现有更高效的操作方式时给出简洁建议。"
